@@ -300,15 +300,8 @@ final class AppModel {
         return "Unknown"
     }
 
-    func title(for c: ConversationSummary) -> String {
-        if let t = c.storedTitle, !t.isEmpty { return t }
-        if c.members.isEmpty { return "Unknown" }
-        let names = c.members.map { memberName($0) }
-        if names.count == 1 { return names[0] }
-        let sorted = names.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
-        if sorted.count <= 3 { return sorted.joined(separator: ", ") }
-        return sorted.prefix(2).joined(separator: ", ") + " & \(sorted.count - 2) others"
-    }
+    /// A group's (or personless thread's) title: the rule the web app shares (`ConversationTitle`), with Contacts-aware names.
+    func title(for c: ConversationSummary) -> String { c.title(memberName: memberName) }
 
     /// Title of a thread as search results show it: the person's name for a 1:1 thread.
     func title(forThread id: Int64) -> String { threadTitles[id] ?? "Conversation" }

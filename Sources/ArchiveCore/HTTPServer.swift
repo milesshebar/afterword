@@ -92,11 +92,13 @@ public enum HTTPParse {
 
     public enum Failure: Error { case malformed, headersTooLarge, bodyTooLarge }
 
-    /// Splits a query string on `&` and `=` and percent-decodes each part; text that is not valid percent-encoding is kept as sent.
+    /// Splits a query string on `&` and `=` and decodes each part as form data: `+` is a space (browsers' `URLSearchParams`
+    /// sends spaces that way), then percent escapes are decoded, so `%2B` is a literal plus. Text that is not valid
+    /// percent-encoding is kept as sent, apart from its `+` signs. Only the query string reads `+` as a space; the path does not.
     /// (Assigning to `URLComponents.percentEncodedQuery` traps on bad escapes such as `%zz`, so it is never used.)
     public static func parseQuery(_ q: String) -> [String: String] {
         func decode(_ t: Substring) -> String {
-            let raw = String(t)
+            let raw = t.replacingOccurrences(of: "+", with: " ")
             return raw.removingPercentEncoding ?? raw
         }
         var out: [String: String] = [:]

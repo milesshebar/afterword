@@ -360,14 +360,18 @@ public final class WebService: @unchecked Sendable {
         return r.actorArchiveName ?? r.actorNormalized.map(Self.prettyHandle)
     }
 
-    private func groupTitle(_ c: ConversationSummary) -> String {
-        if let t = c.storedTitle?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty, t != "null" { return t }
-        let names = c.members.prefix(4).map { m -> String in
-            if let p = index.person(ofHandle: m.handleID) { return Self.displayName(p).split(separator: " ").first.map(String.init) ?? Self.displayName(p) }
-            return m.archiveName?.split(separator: " ").first.map(String.init) ?? Self.prettyHandle(m.normalized)
-        }
-        return names.isEmpty ? "Group" : names.joined(separator: ", ") + (c.members.count > 4 ? " +\(c.members.count - 4)" : "")
+    /// A member's name as the web shows it: its person's display name, else the archive name, else the handle.
+    static func memberName(_ m: ThreadMember, person: Person?) -> String {
+        if let p = person { return displayName(p) }
+        return m.archiveName ?? prettyHandle(m.normalized)
     }
+
+    /// A group's title, by the rule the Mac app uses too (`ConversationTitle`): full names, never cut to the first word.
+    static func groupTitle(_ c: ConversationSummary, person: (Int64) -> Person?) -> String {
+        c.title { memberName($0, person: person($0.handleID)) }
+    }
+
+    private func groupTitle(_ c: ConversationSummary) -> String { Self.groupTitle(c) { index.person(ofHandle: $0) } }
 
     // MARK: lists
 
@@ -464,10 +468,7 @@ public final class WebService: @unchecked Sendable {
         }
         let range = try reader.messageRange(thread: id)
         let members = try synced {
-            c.members.map { m -> String in
-                if let p = index.person(ofHandle: m.handleID) { return Self.displayName(p) }
-                return m.archiveName ?? Self.prettyHandle(m.normalized)
-            }
+            c.members.map { Self.memberName($0, person: index.person(ofHandle: $0.handleID)) }
         }
         let calls = c.isGroup ? 0 : try synced { CallCount.sum(c.members.map(\.handleID), in: callCounts).calls }
         let vms = c.isGroup ? 0 : try synced { Set(c.members.map(\.handleID)).reduce(0) { $0 + (voicemailCounts[$1] ?? 0) } }

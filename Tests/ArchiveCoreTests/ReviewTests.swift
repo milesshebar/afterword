@@ -667,6 +667,26 @@ private struct ReviewFixture {
         #expect(try HTTPParse.parseHead("GET /x%zz HTTP/1.1\r\nHost: x", peer: "").0.path == "/x%zz")
     }
 
+    /// Browsers' `URLSearchParams` (what web/app.js sends) encodes a space as `+` and a plus as `%2B`.
+    @Test func queryPlusIsASpaceAndPercent2BIsAPlus() throws {
+        #expect(HTTPParse.parseQuery("q=pizza+grab")["q"] == "pizza grab")
+        #expect(HTTPParse.parseQuery("q=pizza%20grab")["q"] == "pizza grab")
+        #expect(HTTPParse.parseQuery("q=%22grab+pizza%22&order=new")["q"] == "\"grab pizza\"")     // a quoted phrase
+        #expect(HTTPParse.parseQuery("q=%22grab+pizza%22+tomorrow")["q"] == "\"grab pizza\" tomorrow")
+        #expect(HTTPParse.parseQuery("q=c%2B%2B")["q"] == "c++")                                   // a literal plus stays a plus
+        #expect(HTTPParse.parseQuery("q=1%2B1+%3D+2")["q"] == "1+1 = 2")
+        #expect(HTTPParse.parseQuery("q=++a++")["q"] == "  a  ")                                   // padding kept (search splits on whitespace)
+        #expect(HTTPParse.parseQuery("q=a+%zz")["q"] == "a %zz")                                   // undecodable: only + changes
+        #expect(HTTPParse.parseQuery("my+key=v")["my key"] == "v")                                 // keys decode the same way
+        #expect(HTTPParse.parseQuery("q=%F0%9F%8D%95+night")["q"] == "🍕 night")
+        // Exactly what the page sends: URLSearchParams-style encoding of a phrase with a plus in it.
+        let sent = "q=" + "\"a+b\" c".addingPercentEncoding(withAllowedCharacters: .alphanumerics)!.replacingOccurrences(of: "%20", with: "+")
+        #expect(HTTPParse.parseQuery(sent)["q"] == "\"a+b\" c")
+        // Only the query string reads + as a space; a path keeps it.
+        let (req, _) = try HTTPParse.parseHead("GET /media/a+b%20c?q=x+y HTTP/1.1\r\nHost: x", peer: "127.0.0.1")
+        #expect(req.path == "/media/a+b c" && req.query["q"] == "x y")
+    }
+
     @Test func loopbackServerRoundTripAndRefusesNonLoopbackBind() async throws {
         let f = try ReviewFixture(); defer { f.cleanup() }
         let site = ReviewSite(service: try f.service())
