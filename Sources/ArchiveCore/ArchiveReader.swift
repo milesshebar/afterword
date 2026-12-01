@@ -286,7 +286,7 @@ public final class ArchiveReader: @unchecked Sendable {
     /// Threads of the scope that can contain a message of one of its services (a Messenger-only filter skips every phone thread).
     private func relevantThreads(_ scope: MessageScope) throws -> [Int64] {
         guard scope.serviceFiltered, let services = scope.services, hasThreadMeta else { return scope.threadIDs }
-        let wantsMeta = services.contains(.messenger) || services.contains(.instagram) || services.contains(.groupme) || services.contains(.skype) || services.contains(.whatsapp) || services.contains(.snapchat) || services.contains(.aim) || services.contains(.telegram) || services.contains(.slack)
+        let wantsMeta = services.contains(.messenger) || services.contains(.instagram) || services.contains(.groupme) || services.contains(.skype) || services.contains(.whatsapp) || services.contains(.snapchat) || services.contains(.aim) || services.contains(.telegram) || services.contains(.slack) || services.contains(.gchat)
         let wantsPhone = services.contains(.sms) || services.contains(.imessage)
         let ts = try threadServices()
         return scope.threadIDs.filter { t in

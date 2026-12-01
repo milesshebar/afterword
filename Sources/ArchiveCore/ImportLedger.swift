@@ -25,7 +25,7 @@ public enum ImportLedger {
     /// Writes `<url>.partial`, then renames it to `url` (replacing an older file).
     public static func publish(_ body: String, to url: URL) throws {
         let partial = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".partial")
-        try body.write(to: partial, atomically: true, encoding: .utf8)
+        try body.write(to: partial, atomically: false, encoding: .utf8)   // the .partial + rename is the atomic step
         try? FileManager.default.removeItem(at: url)
         try FileManager.default.moveItem(at: partial, to: url)
     }

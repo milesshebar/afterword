@@ -28,6 +28,7 @@ public struct PersonHandle: Sendable, Hashable, Identifiable {
         if kind == HandleKind.aimUser.rawValue { return .aim }
         if kind == HandleKind.telegramUser.rawValue { return .telegram }
         if kind == HandleKind.slackUser.rawValue { return .slack }
+        if kind == HandleKind.gchatUser.rawValue { return .gchat }
         return nil
     }
 }

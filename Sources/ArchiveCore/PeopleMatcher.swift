@@ -2,20 +2,20 @@ import Foundation
 
 /// The four services a message can have come from, as the app shows them. `sms` covers `sms` and `mms` rows.
 public enum ServiceKey: String, CaseIterable, Sendable, Hashable, Identifiable, Comparable {
-    case imessage, sms, messenger, instagram, groupme, skype, whatsapp, snapchat, aim, telegram, slack
+    case imessage, sms, messenger, instagram, groupme, skype, whatsapp, snapchat, aim, telegram, slack, gchat
     public var id: String { rawValue }
     public var label: String {
-        switch self { case .imessage: return "iMessage"; case .sms: return "SMS"; case .messenger: return "Messenger"; case .instagram: return "Instagram"; case .groupme: return "GroupMe"; case .skype: return "Skype"; case .whatsapp: return "WhatsApp"; case .snapchat: return "Snapchat"; case .aim: return "AIM"; case .telegram: return "Telegram"; case .slack: return "Slack" }
+        switch self { case .imessage: return "iMessage"; case .sms: return "SMS"; case .messenger: return "Messenger"; case .instagram: return "Instagram"; case .groupme: return "GroupMe"; case .skype: return "Skype"; case .whatsapp: return "WhatsApp"; case .snapchat: return "Snapchat"; case .aim: return "AIM"; case .telegram: return "Telegram"; case .slack: return "Slack"; case .gchat: return "Google Chat" }
     }
     /// The `message.service` values that belong to this service.
     public var messageServices: [String] {
         switch self { case .sms: return ["sms", "mms"]; default: return [rawValue] }
     }
     public static func of(messageService s: String) -> ServiceKey {
-        switch s { case "imessage": return .imessage; case "messenger": return .messenger; case "instagram": return .instagram; case "groupme": return .groupme; case "skype": return .skype; case "whatsapp": return .whatsapp; case "snapchat": return .snapchat; case "aim": return .aim; case "telegram": return .telegram; case "slack": return .slack; default: return .sms }
+        switch s { case "imessage": return .imessage; case "messenger": return .messenger; case "instagram": return .instagram; case "groupme": return .groupme; case "skype": return .skype; case "whatsapp": return .whatsapp; case "snapchat": return .snapchat; case "aim": return .aim; case "telegram": return .telegram; case "slack": return .slack; case "gchat": return .gchat; default: return .sms }
     }
     public static func < (a: ServiceKey, b: ServiceKey) -> Bool { a.sortIndex < b.sortIndex }
-    private var sortIndex: Int { switch self { case .imessage: return 0; case .sms: return 1; case .messenger: return 2; case .instagram: return 3; case .groupme: return 4; case .skype: return 5; case .whatsapp: return 6; case .snapchat: return 7; case .aim: return 8; case .telegram: return 9; case .slack: return 10 } }
+    private var sortIndex: Int { switch self { case .imessage: return 0; case .sms: return 1; case .messenger: return 2; case .instagram: return 3; case .groupme: return 4; case .skype: return 5; case .whatsapp: return 6; case .snapchat: return 7; case .aim: return 8; case .telegram: return 9; case .slack: return 10; case .gchat: return 11 } }
 }
 
 /// Name comparison for matching people across services. Deliberately conservative: only whole, folded full names

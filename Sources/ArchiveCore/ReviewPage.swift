@@ -17,12 +17,12 @@ enum ReviewPage {
 :root{
   --bg:#f4f4f1; --card:#ffffff; --ink:#1b1c1e; --muted:#6a6e75; --line:#e1e1dc; --accent:#1f5fd6; --accent-ink:#ffffff;
   --good:#1c7a3d; --warn:#9a5b00; --bad:#b3261e; --chip:#eceae4; --shadow:0 1px 2px rgba(0,0,0,.06),0 2px 8px rgba(0,0,0,.05);
-  --imessage:#1d6fe0; --sms:#1f8a42; --messenger:#7a3fd1; --instagram:#c2306c; --groupme:#0080a8; --skype:#0078b8; --whatsapp:#128c4a; --snapchat:#a88b00; --aim:#a07a00; --telegram:#1c7fb0; --slack:#611f69;
+  --imessage:#1d6fe0; --sms:#1f8a42; --messenger:#7a3fd1; --instagram:#c2306c; --groupme:#0080a8; --skype:#0078b8; --whatsapp:#128c4a; --snapchat:#a88b00; --aim:#a07a00; --telegram:#1c7fb0; --slack:#611f69; --gchat:#00796b;
 }
 @media (prefers-color-scheme: dark){
   :root{ --bg:#121315; --card:#1d1e21; --ink:#ececec; --muted:#9a9ea6; --line:#2e3034; --accent:#6ea0ff; --accent-ink:#0b1220;
     --good:#58c47d; --warn:#e0a24a; --bad:#ff8b82; --chip:#2a2b2f; --shadow:none;
-    --imessage:#6aa6ff; --sms:#5fd08a; --messenger:#b997f0; --instagram:#ff86b0; --groupme:#5cd0f0; --skype:#4fc3f7; --whatsapp:#5fd98a; --snapchat:#ffe14d; --aim:#ffd24d; --telegram:#6cc5f0; --slack:#e39be6; }
+    --imessage:#6aa6ff; --sms:#5fd08a; --messenger:#b997f0; --instagram:#ff86b0; --groupme:#5cd0f0; --skype:#4fc3f7; --whatsapp:#5fd98a; --snapchat:#ffe14d; --aim:#ffd24d; --telegram:#6cc5f0; --slack:#e39be6; --gchat:#4fd1b5; }
 }
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
@@ -56,7 +56,7 @@ button{font:inherit;cursor:pointer}
 .chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}
 .chip{font-size:12.5px;padding:2px 9px;border-radius:99px;background:var(--chip);border:1px solid var(--line);white-space:nowrap}
 .chip b{font-weight:650}
-.chip.imessage{color:var(--imessage)} .chip.sms{color:var(--sms)} .chip.messenger{color:var(--messenger)} .chip.instagram{color:var(--instagram)} .chip.groupme{color:var(--groupme)} .chip.skype{color:var(--skype)} .chip.whatsapp{color:var(--whatsapp)} .chip.snapchat{color:var(--snapchat)} .chip.aim{color:var(--aim)} .chip.telegram{color:var(--telegram)} .chip.slack{color:var(--slack)}
+.chip.imessage{color:var(--imessage)} .chip.sms{color:var(--sms)} .chip.messenger{color:var(--messenger)} .chip.instagram{color:var(--instagram)} .chip.groupme{color:var(--groupme)} .chip.skype{color:var(--skype)} .chip.whatsapp{color:var(--whatsapp)} .chip.snapchat{color:var(--snapchat)} .chip.aim{color:var(--aim)} .chip.telegram{color:var(--telegram)} .chip.slack{color:var(--slack)} .chip.gchat{color:var(--gchat)}
 .score{font-weight:650;font-size:13px;padding:2px 9px;border-radius:99px;border:1px solid var(--line)}
 .score.strong{color:var(--good)} .score.likely{color:var(--accent)} .score.possible{color:var(--warn)}
 .reasons{margin:8px 0 0;padding-left:18px;font-size:14px}

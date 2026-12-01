@@ -35,6 +35,11 @@ public struct ChatDBImportStats: Codable, Equatable, Sendable {
     public var heldMatches = 0                // --add-only: rows matching an existing row by the writer's duplicate rule: not written
     public var heldByList = 0                 // --add-only: guids on the hold list: not written
     public var reactionsOnOldRowsLeftOut = 0  // --add-only: tapbacks (and removals) aimed at a row that existed before: left out
+    public var recoverableChat = 0            // rows whose chat came from chat_recoverable_message_join (Messages' Recently Deleted)
+    public var placeOrphans: Bool?            // --place-orphans: rows with no chat and no handle are placed, not skipped
+    public var placedByReply = 0              // ... in the conversation of the message they reply to (thread_originator_guid)
+    public var placedRecipientUnknown = 0     // ... the rest, in the one "Recipient unknown" thread
+    public var movedFromUnknown = 0           // rows an earlier snapshot left there, moved: this one says where they belong
     public var seconds = 0.0
 }
 
@@ -77,6 +82,11 @@ extension ChatDBImportStats {
         heldMatches = try c.decodeIfPresent(Int.self, forKey: .heldMatches) ?? 0
         heldByList = try c.decodeIfPresent(Int.self, forKey: .heldByList) ?? 0
         reactionsOnOldRowsLeftOut = try c.decodeIfPresent(Int.self, forKey: .reactionsOnOldRowsLeftOut) ?? 0
+        recoverableChat = try c.decodeIfPresent(Int.self, forKey: .recoverableChat) ?? 0
+        placeOrphans = try c.decodeIfPresent(Bool.self, forKey: .placeOrphans)
+        placedByReply = try c.decodeIfPresent(Int.self, forKey: .placedByReply) ?? 0
+        placedRecipientUnknown = try c.decodeIfPresent(Int.self, forKey: .placedRecipientUnknown) ?? 0
+        movedFromUnknown = try c.decodeIfPresent(Int.self, forKey: .movedFromUnknown) ?? 0
         seconds = try c.decodeIfPresent(Double.self, forKey: .seconds) ?? 0.0
     }
 }
@@ -98,6 +108,9 @@ public enum MacChatDBImporter {
     public static let kind = "macos-chatdb"
     public static let defaultAttachmentsRoot = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Messages/Attachments")
     static let storedAttachmentsPrefix = "~/Library/Messages/Attachments/"
+    /// `--place-orphans`: the one thread for deleted rows that name neither a chat nor a recipient and reply to nothing placeable.
+    public static let recipientUnknownKey = "recipient-unknown:messages"
+    public static let recipientUnknownTitle = "Recipient unknown"
 
     /// A chat.db-shaped file: has `chat_message_join` and `message.guid`, and is not an iPhone backup folder.
     public static func isChatDB(_ url: URL) -> Bool {
@@ -135,19 +148,29 @@ public enum MacChatDBImporter {
     /// writer's duplicate rule is held instead of linked (no canonical flip), a tapback or its removal counts only on a row this
     /// run wrote, and only threads this run created get a chat's display name. `holdKeys` (`ios:<guid>`) are left out.
     /// `ledger` gets one tab-separated line per chat.db message row: what was decided and which archive row it names.
+    /// A row with no `chat_message_join` row takes its chat from `chat_recoverable_message_join` (Messages' Recently Deleted keeps
+    /// the chat there). `placeOrphans`: a row that still names neither a chat nor a handle
+    /// (deleted messages the phone kept) is not skipped. A reply goes into the conversation of the message it replies to
+    /// (`thread_originator_guid`, followed up the chain of replies: at each step that row's chat or handle in this snapshot, else the
+    /// archive thread holding that guid); the rest go into one thread titled "Recipient unknown" (no members), where two different
+    /// guids are never held as one message. The one change to an existing row, also with `addOnly`: a row an earlier snapshot left in
+    /// that thread moves to its conversation when this snapshot places it (ledgered "moved-from-unknown"), whichever import wrote it
+    /// and whether or not this run's cutoffs or `skipKnown` would read the row, unless its guid is on the hold list. A snapshot already imported
+    /// with the same options is not read again, so a second identical run moves nothing.
     public static func importChatDB(at url: URL, into db: Database, root: ArchiveRoot, zone: TimeZone = LocalZone.current(),
                                     until: String? = nil, since: String? = nil,
                                     skipKnown: Bool = false,
                                     attachmentsRoot: URL = defaultAttachmentsRoot, origin: String? = nil,
                                     addOnly: Bool = false, holdKeys: Set<String> = [], ledger: URL? = nil,
+                                    placeOrphans: Bool = false,
                                     progress: ((ImportProgress) -> Void)? = nil) throws -> ChatDBImportReport {
         let t0 = Date()
         let untilEnd = try until.map { try endOfDayMs($0, zone: zone) }
         let skipKnown = skipKnown || addOnly
         let (sha, size) = try Hashing.sha256Hex(ofFile: url)
         // One source row per (snapshot, cutoff): the same snapshot imported again with a later cutoff adds only the new days.
-        let key = since == nil && !skipKnown ? "\(sha):until=\(until ?? "all")"
-            : "\(sha):since=\(since ?? "auto")\(skipKnown ? ":skip-known" : "")\(addOnly ? ":add-only" : "")"
+        let key = since == nil && !skipKnown && !placeOrphans ? "\(sha):until=\(until ?? "all")"
+            : "\(sha):since=\(since ?? "auto")\(skipKnown ? ":skip-known" : "")\(addOnly ? ":add-only" : "")\(placeOrphans ? ":place-orphans" : "")"
               + "\(holdKeys.isEmpty ? "" : ":hold=\(holdKeys.count)/\(String(UInt64(bitPattern: Hashing.fnv1a(holdKeys.sorted().joined(separator: "\n"))), radix: 16))")"
               + ":until=\(until ?? "all")"
         let st = try db.prepare("SELECT id, stats_json FROM source WHERE sha256 = ?")
@@ -205,12 +228,13 @@ public enum MacChatDBImporter {
             stats.since = since
             stats.skipKnown = skipKnown ? true : nil
             stats.addOnly = addOnly ? true : nil
+            stats.placeOrphans = placeOrphans ? true : nil
             writer.holdMatches = addOnly
             let log = try ledger.map { try ChatDBLedger(url: ChatDBLedger.partial($0), sourceFile: origin ?? url.path, archive: db) }
             var r = Reader(chat: chat, db: db, writer: writer, store: store, attachmentsRoot: attachmentsRoot, sourceID: sid,
                            untilEnd: untilEnd, sinceEnd: sinceEnd, earlierKeys: earlierKeys, skipKnown: skipKnown,
                            addOnly: addOnly, holdKeys: holdKeys, threadsBefore: try db.scalarInt("SELECT coalesce(max(id), 0) FROM thread"),
-                           ledger: log, progress: progress)
+                           ledger: log, placeOrphans: placeOrphans, progress: progress)
             try r.run(&stats)
             try log?.close()
             stats.seconds = Date().timeIntervalSince(t0)
@@ -260,6 +284,7 @@ public enum MacChatDBImporter {
         let holdKeys: Set<String>
         let threadsBefore: Int64
         let ledger: ChatDBLedger?
+        let placeOrphans: Bool
         let progress: ((ImportProgress) -> Void)?
 
         mutating func run(_ stats: inout ChatDBImportStats) throws {
@@ -278,15 +303,57 @@ public enum MacChatDBImporter {
             }
 
             func col(_ name: String, _ fallback: String = "NULL") throws -> String { try chat.hasColumn("message", name) ? "m.\(name)" : fallback }
+            // Recently Deleted (iOS 16 / macOS 13 on) moves a message's chat link from chat_message_join to this table.
+            let recoverable = try chat.tableExists("chat_recoverable_message_join")
+                ? "(SELECT chat_id FROM chat_recoverable_message_join k WHERE k.message_id = m.ROWID ORDER BY chat_id LIMIT 1)" : "NULL"
             let total = Int(try chat.scalarInt("SELECT count(*) FROM message"))
             let msgs = try chat.prepare("""
                 SELECT m.ROWID, m.guid, m.text, m.attributedBody, m.handle_id, m.subject, m.service, m.date, m.is_from_me,
                        \(try col("associated_message_type", "0")),
                        (SELECT chat_id FROM chat_message_join j WHERE j.message_id = m.ROWID ORDER BY chat_id LIMIT 1),
                        \(try col("associated_message_guid")), \(try col("associated_message_emoji")),
-                       \(try col("date_retracted", "0")), \(try col("date_edited", "0"))
+                       \(try col("date_retracted", "0")), \(try col("date_edited", "0")),
+                       \(recoverable), \(try col("thread_originator_guid"))
                 FROM message m ORDER BY m.ROWID
                 """)
+            // The message a reply answers, in this snapshot: its chat (live or Recently Deleted) and its handle.
+            let originator = try chat.prepare("""
+                SELECT (SELECT chat_id FROM chat_message_join j WHERE j.message_id = m.ROWID ORDER BY chat_id LIMIT 1), \(recoverable), m.handle_id,
+                       \(try col("thread_originator_guid"))
+                FROM message m WHERE m.guid = ? LIMIT 1
+                """)
+            // ... or in the archive: the thread of the row holding that guid (its canonical copy's thread).
+            let archiveThread = try db.prepare("""
+                SELECT c.thread_id FROM message m JOIN message c ON c.id = coalesce(m.canonical_id, m.id) JOIN thread t ON t.id = c.thread_id
+                WHERE m.source_key = ? AND t.key != ? ORDER BY m.id LIMIT 1
+                """)
+            // Rows an earlier snapshot could not place.
+            let inUnknown = try db.prepare("""
+                SELECT m.id, m.is_from_me FROM message m JOIN thread t ON t.id = m.thread_id WHERE m.source_key = ? AND t.key = ?
+                """)
+            let move = try db.prepare("UPDATE message SET thread_id = ?1, sender_handle_id = coalesce(sender_handle_id, ?2) WHERE id = ?3 OR canonical_id = ?3")
+            // Where a row with no chat and no handle belongs: up the chain of replies, so the answer does not depend on row order.
+            func replyPlace(_ first: String) throws -> (participants: [String], archive: Int64?) {
+                var guid: String? = first
+                var visited = Set<String>()
+                while let g = guid, visited.insert(g).inserted {
+                    guid = nil
+                    originator.bind(1, g)
+                    if try originator.step() {
+                        let oc = originator.optInt(0) ?? originator.optInt(1)
+                        if let oc, let members = chatMembers[oc], !members.isEmpty { originator.reset(); return (members, nil) }
+                        if let oh = originator.optInt(2), oh != 0, let h = handles[oh] { originator.reset(); return ([h], nil) }
+                        guid = originator.string(3)?.nilIfEmpty
+                    }
+                    originator.reset()
+                    archiveThread.bind(1, "ios:" + g).bind(2, MacChatDBImporter.recipientUnknownKey)
+                    let found = try archiveThread.step() ? archiveThread.int(0) : nil
+                    archiveThread.reset()
+                    if let found { return ([], found) }
+                }
+                return ([], nil)
+            }
+            var unknownThread: Int64? = nil
             let atts = try chat.prepare("""
                 SELECT a.filename, a.transfer_name, a.mime_type
                 FROM message_attachment_join j JOIN attachment a ON a.ROWID = j.attachment_id
@@ -307,16 +374,43 @@ public enum MacChatDBImporter {
                     progress(ImportProgress(bytesRead: Int64(done), totalBytes: Int64(total), messages: done))
                 }
                 let fromMe = msgs.int(8) != 0
-                let chatID = msgs.optInt(10)
+                let liveChat = msgs.optInt(10)
+                let chatID = liveChat ?? msgs.optInt(15)
                 var lrow = ChatDBLedger.Row(rowid: msgs.int(0), guid: msgs.string(1) ?? "", ts: nil, fromMe: fromMe, chatID: chatID,
                                             members: chatID.flatMap { chatMembers[$0]?.count } ?? 0)
                 guard let ts = IOSDates.modernToUnixMs(msgs.int(7)) else { stats.invalidSkipped += 1; try ledger?.log(lrow, "left-out-invalid-date"); continue }
                 lrow.ts = ts
-                if let untilEnd, ts >= untilEnd { stats.afterCutoff += 1; try ledger?.log(lrow, "left-out-after-until"); continue }
-                if let sinceEnd, ts < sinceEnd { stats.coveredEarlier += 1; try ledger?.log(lrow, "left-out-before-since"); continue }
                 let handleRaw = msgs.optInt(4).flatMap { $0 == 0 ? nil : handles[$0] }
                 let assoc = msgs.int(9)
-                if assoc >= 2000 && assoc < 4000 {
+                let isTapback = assoc >= 2000 && assoc < 4000
+                // --place-orphans first moves rows an earlier import could not place, whichever import wrote them and wherever the
+                // cutoffs fall: nothing new is written. Not for a row on the hold list.
+                if placeOrphans, !isTapback, let guid = msgs.string(1)?.nilIfEmpty, !holdKeys.contains("ios:" + guid) {
+                    inUnknown.bind(1, "ios:" + guid).bind(2, MacChatDBImporter.recipientUnknownKey)
+                    var stuck: [(id: Int64, fromMe: Bool)] = []
+                    while try inUnknown.step() { stuck.append((inUnknown.int(0), inUnknown.int(1) != 0)) }
+                    inUnknown.reset()
+                    if !stuck.isEmpty {
+                        var participants: [String] = []
+                        var existing: Int64? = nil
+                        if let c = chatID, let members = chatMembers[c], !members.isEmpty { participants = members }
+                        else if let h = handleRaw { participants = [h] }
+                        else if let tog = msgs.string(16)?.nilIfEmpty { (participants, existing) = try replyPlace(tog) }
+                        if let target = try existing ?? (participants.isEmpty ? nil : writer.thread(forParticipants: participants)) {
+                            let sender = try (handleRaw ?? (participants.count == 1 ? participants[0] : nil)).flatMap { try writer.handleID(raw: $0) }
+                            for row in stuck {
+                                move.bind(1, target).bind(2, row.fromMe ? nil : sender).bind(3, row.id)
+                                try move.run()
+                                stats.movedFromUnknown += 1
+                                try ledger?.log(lrow, "moved-from-unknown", archive: row.id, thread: target)
+                            }
+                            continue
+                        }
+                    }
+                }
+                if let untilEnd, ts >= untilEnd { stats.afterCutoff += 1; try ledger?.log(lrow, "left-out-after-until"); continue }
+                if let sinceEnd, ts < sinceEnd { stats.coveredEarlier += 1; try ledger?.log(lrow, "left-out-before-since"); continue }
+                if isTapback {
                     if let g = msgs.string(11), let tb = IOSBackupImporter.tapbackEmoji(assoc, emoji: msgs.string(12)) {
                         deferred.append((tb, assoc >= 3000, "ios:" + IOSBackupImporter.tapbackTarget(g), fromMe, handleRaw, lrow))
                     } else { stats.reactionsSkipped += 1; try ledger?.log(lrow, "left-out-tapback-unknown-type") }
@@ -334,7 +428,19 @@ public enum MacChatDBImporter {
                 var participants: [String] = []
                 if let c = chatID, let members = chatMembers[c], !members.isEmpty { participants = members }
                 else if let h = handleRaw { participants = [h] }
-                if participants.isEmpty { stats.orphansSkipped += 1; try ledger?.log(lrow, "left-out-no-chat-or-handle"); continue }
+                // --place-orphans: by the message replied to (this snapshot, then the archive), else the "Recipient unknown" thread.
+                enum Placement { case usual, reply, replyArchive(Int64), unknown }
+                var placement = Placement.usual
+                if participants.isEmpty {
+                    guard placeOrphans else { stats.orphansSkipped += 1; try ledger?.log(lrow, "left-out-no-chat-or-handle"); continue }
+                    if let tog = msgs.string(16)?.nilIfEmpty {
+                        let found = try replyPlace(tog)
+                        participants = found.participants
+                        if !participants.isEmpty { placement = .reply }
+                        else if let t = found.archive { placement = .replyArchive(t) }
+                    }
+                    if case .usual = placement { placement = .unknown }
+                }
 
                 var records: [AttachmentRecord] = []
                 var missingNames: [String] = []
@@ -390,10 +496,29 @@ public enum MacChatDBImporter {
                 keyElsewhere.bind(1, sourceKey).bind(2, sourceID)
                 let guidElsewhere = try keyElsewhere.step()
                 keyElsewhere.reset()
-                switch try writer.add(rec) {
+                var newDecision = "new"
+                switch placement {
+                case .usual: if liveChat == nil && chatID != nil { newDecision = "new-recoverable-chat" }
+                case .reply: newDecision = "new-reply-thread"
+                case .replyArchive(let t): writer.threadOverride = t; newDecision = "new-reply-thread"
+                case .unknown:
+                    writer.threadKey = MacChatDBImporter.recipientUnknownKey; writer.threadKeyIsGroup = false; newDecision = "new-recipient-unknown"
+                    writer.distinctKeyPrefixes = ["ios:"]      // that thread mixes recipients: only a guid says two rows are one message
+                }
+                let outcome = try writer.add(rec)
+                writer.threadOverride = nil; writer.threadKey = nil; writer.distinctKeyPrefixes = []
+                if writer.lastMessageID != nil {
+                    if liveChat == nil && chatID != nil { stats.recoverableChat += 1 }
+                    switch placement {
+                    case .usual: break
+                    case .reply, .replyArchive: stats.placedByReply += 1
+                    case .unknown: stats.placedRecipientUnknown += 1; unknownThread = writer.lastThreadID
+                    }
+                }
+                switch outcome {
                 case .inserted:
                     stats.inserted += 1
-                    try ledger?.log(lrow, "new", thread: writer.lastThreadID, written: writer.lastMessageID)
+                    try ledger?.log(lrow, newDecision, thread: writer.lastThreadID, written: writer.lastMessageID)
                 case .duplicate:
                     if let held = writer.lastHeldID {
                         stats.heldMatches += 1
@@ -453,6 +578,11 @@ public enum MacChatDBImporter {
                 up.bind(1, title).bind(2, thread)
                 try up.run()
                 if db.changes > 0 { stats.groupTitles += 1 }
+            }
+            if let t = unknownThread, !addOnly || t > threadsBefore {
+                let name = try db.prepare("UPDATE thread SET title = ? WHERE id = ? AND title IS NULL")
+                name.bind(1, MacChatDBImporter.recipientUnknownTitle).bind(2, t)
+                try name.run()
             }
         }
     }

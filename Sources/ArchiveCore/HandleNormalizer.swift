@@ -11,6 +11,7 @@ public enum HandleKind: String, Sendable {
     case aimUser = "aim-user"                // AIM (iChat transcripts, 2011-12): the screen name, or the email address used as one
     case telegramUser = "telegram-user"      // Telegram: the account's numeric user id (names change)
     case slackUser = "slack-user"            // Slack: workspace id + the member's user id (names change; ids are per workspace)
+    case gchatUser = "gchat-user"            // Google Talk / Hangouts / Google Chat: the account's address (`gchat:<address>`), never a plain email handle
 }
 
 public struct NormalizedHandle: Hashable, Sendable {
@@ -111,6 +112,13 @@ public struct ServiceHandle: Hashable, Sendable {
     /// AIM people are identified by their screen name (`aim:<name>`, lowercased, spaces removed: AIM ignored both).
     public static func aim(screenName: String) -> ServiceHandle {
         ServiceHandle(kind: .aimUser, normalized: "aim:" + screenName.lowercased().filter { $0 != " " }, raw: screenName)
+    }
+
+    /// Google Talk / Hangouts / Google Chat people are identified by their account address (`gchat:<address>`, lowercased): a Gmail
+    /// address, another domain's, or a Hangouts-era Google+ id (`…@public.talk.google.com`). Kept apart from email handles on purpose.
+    public static func gchat(address: String) -> ServiceHandle {
+        let a = address.trimmingCharacters(in: .whitespaces).lowercased()
+        return ServiceHandle(kind: .gchatUser, normalized: "gchat:" + a, raw: a)
     }
 
     /// WhatsApp people are identified by the user part of their JID (`wa:<number>`); `name` is the name WhatsApp shows.

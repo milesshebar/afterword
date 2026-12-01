@@ -207,11 +207,21 @@ public final class ArchiveWriter {
     public var threadKeyIsGroup = true
     /// When true, a content match must also have the same sender (a group where two people send the same words a second apart).
     public var matchRequiresSameSender = false
+    /// Source-key prefixes under which two different keys are always two different messages, also when holding: the ids are the
+    /// export's own, so equal words close in time are not a second copy.
+    public var distinctKeyPrefixes: [String] = []
+    /// With `holdMatches`: an existing row (its duplicate group) holds at most one record of this run, so two messages alike
+    /// enough to match one earlier row are not both dropped.
+    public var holdOnce = false
+    /// When true, a content match must already have every attachment of the record (by hash, anywhere in its duplicate group).
+    public var matchRequiresAttachments = false
     /// The row `add` wrote last (nil when it held the record), and the existing row it held the record against.
     public private(set) var lastMessageID: Int64?
     public private(set) var lastHeldID: Int64?
     /// The held row carries a different iMessage guid (a content copy, not the same message by id).
     public private(set) var lastHeldOtherGuid = false
+    /// With `matchRequiresAttachments`: the held record carries a file the held row does not have (it was held by its own key).
+    public private(set) var lastHeldLacksFiles = false
 
     private func threadID(for handles: [(id: Int64, normalized: String)]) throws -> Int64 {
         var key = ThreadKey.key(for: handles.map { $0.normalized })
@@ -259,6 +269,17 @@ public final class ArchiveWriter {
         return t
     }
 
+    /// The thread these participants' messages go into, created as `add` would create it (nil when none of them is a real address).
+    public func thread(forParticipants raws: [String]) throws -> Int64? {
+        var members: [(id: Int64, normalized: String)] = []
+        var seen = Set<Int64>()
+        for raw in raws {
+            guard let id = try handleID(raw: raw), seen.insert(id).inserted else { continue }
+            members.append((id, handleNormalized(id)))
+        }
+        return members.isEmpty ? nil : try threadID(for: members)
+    }
+
     // MARK: dedup
 
     private struct Rank: Comparable {
@@ -292,10 +313,12 @@ public final class ArchiveWriter {
         var best: (id: Int64, canonical: Int64?, dt: Int64, exact: Bool, otherGuid: Bool)?
         while try selByTime.step() {
             let id = selByTime.int(0)
-            // Holding (add-only) never uses a row up: two snapshot rows that both look like one archive row are both held;
-            // linking still pairs each archive row with one new row.
-            if !holdMatches, claimed.contains(selByTime.optInt(1) ?? id) { continue }
+            // Holding (add-only) never uses a row up unless `holdOnce`: two snapshot rows that both look like one archive row
+            // are both held; linking still pairs each archive row with one new row.
+            if !holdMatches || holdOnce, claimed.contains(selByTime.optInt(1) ?? id) { continue }
             if matchRequiresSameSender, selByTime.optInt(7) != senderID { continue }
+            if let mine = rec.sourceKey, !distinctKeyPrefixes.isEmpty, let theirs = selByTime.string(5), theirs != mine,
+               distinctKeyPrefixes.contains(where: { mine.hasPrefix($0) && theirs.hasPrefix($0) }) { continue }
             // Two different iMessage guids are two different messages, however close their clocks. Not when holding: another Mac's
             // copy of a relayed SMS, for one, carries a guid of its own; the ledger lists those holds apart.
             var otherGuid = false
@@ -310,11 +333,21 @@ public final class ArchiveWriter {
             else if Hashing.strippedBodyHash(selByTime.string(6)) == strippedHash { same = true; exact = false }   // emoji-stripped copy
             else { same = false }
             if !same { continue }
+            if matchRequiresAttachments, !rec.attachments.isEmpty, !(try groupHas(selByTime.optInt(1) ?? id, rec.attachments)) { continue }
             let dt = abs(selByTime.int(4) - rec.tsMs)
             // An exact text match always beats an emoji-tolerant one; then the closest clock wins.
             if best == nil || (exact && !best!.exact) || (exact == best!.exact && dt < best!.dt) { best = (id, selByTime.optInt(1), dt, exact, otherGuid) }
         }
         return best.map { ($0.id, $0.canonical, $0.otherGuid) }
+    }
+
+    private func groupHas(_ group: Int64, _ attachments: [AttachmentRecord]) throws -> Bool {
+        let st = try db.prepare("SELECT a.sha256 FROM attachment a JOIN message m ON m.id = a.message_id WHERE m.id = ?1 OR m.canonical_id = ?1")
+        st.bind(1, group)
+        defer { st.reset() }
+        var have = Set<String>()
+        while try st.step() { if let h = st.string(0) { have.insert(h) } }
+        return attachments.allSatisfy { have.contains($0.sha256) }
     }
 
     // MARK: writing
@@ -354,14 +387,16 @@ public final class ArchiveWriter {
 
         var canonicalForNew: Int64? = nil
         var flipFrom: Int64? = nil
-        lastMessageID = nil; lastHeldID = nil; lastHeldOtherGuid = false
+        lastMessageID = nil; lastHeldID = nil; lastHeldOtherGuid = false; lastHeldLacksFiles = false
         if checkDuplicates, !skipDuplicateCheck,
            let m = try findMatch(thread: thread, rec: rec, senderID: senderID, contentHash: contentHash, attHash: attHash, bodyEmpty: body.isEmpty,
                                  strippedHash: Hashing.strippedBodyHash(rec.body ?? rec.note)) {
             let existingCanonical = m.canonical ?? m.id
             if holdMatches {
+                if holdOnce { claimed.insert(existingCanonical) }
                 lastHeldID = existingCanonical
                 lastHeldOtherGuid = m.otherGuid
+                if matchRequiresAttachments, !rec.attachments.isEmpty { lastHeldLacksFiles = !(try groupHas(existingCanonical, rec.attachments)) }
                 lastThreadID = thread
                 return .duplicate
             }

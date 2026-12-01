@@ -1,7 +1,7 @@
 :root {
   --bg: #f7f7f8; --fg: #1b1c1f; --muted: #6b6f76; --faint: #9a9ea6; --line: #e3e4e8; --card: #ffffff;
   --bubble: #e9e9ec; --accent: #2b7fff; --hit: rgba(255, 214, 10, .45); --overlay: rgba(0,0,0,.6);
-  --imessage: #0a84ff; --sms: #34b05c; --messenger: #8e5cf5; --instagram: #e03d85; --groupme: #00a8dc; --skype: #00aff0; --whatsapp: #25d366; --snapchat: #e6c200; --aim: #f5c518; --telegram: #29a1d9; --slack: #b45bb8;
+  --imessage: #0a84ff; --sms: #34b05c; --messenger: #8e5cf5; --instagram: #e03d85; --groupme: #00a8dc; --skype: #00aff0; --whatsapp: #25d366; --snapchat: #e6c200; --aim: #f5c518; --telegram: #29a1d9; --slack: #b45bb8; --gchat: #00897b;
   --safe-top: env(safe-area-inset-top, 0px); --safe-bottom: env(safe-area-inset-bottom, 0px);
 }
 @media (prefers-color-scheme: dark) {
@@ -31,7 +31,7 @@ a { color: var(--accent); }
 .chip { flex: none; height: 28px; padding: 0 11px; border-radius: 14px; background: var(--bubble); font-size: 13px; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); border: 1px solid transparent; white-space: nowrap; }
 .chip.on { color: var(--fg); background: color-mix(in srgb, var(--svc, var(--accent)) 16%, transparent); border-color: color-mix(in srgb, var(--svc, var(--accent)) 60%, transparent); }
 .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--svc, var(--accent)); }
-.svc-imessage { --svc: var(--imessage); } .svc-sms { --svc: var(--sms); } .svc-messenger { --svc: var(--messenger); } .svc-instagram { --svc: var(--instagram); } .svc-groupme { --svc: var(--groupme); } .svc-skype { --svc: var(--skype); } .svc-whatsapp { --svc: var(--whatsapp); } .svc-snapchat { --svc: var(--snapchat); } .svc-aim { --svc: var(--aim); } .svc-telegram { --svc: var(--telegram); } .svc-slack { --svc: var(--slack); }
+.svc-imessage { --svc: var(--imessage); } .svc-sms { --svc: var(--sms); } .svc-messenger { --svc: var(--messenger); } .svc-instagram { --svc: var(--instagram); } .svc-groupme { --svc: var(--groupme); } .svc-skype { --svc: var(--skype); } .svc-whatsapp { --svc: var(--whatsapp); } .svc-snapchat { --svc: var(--snapchat); } .svc-aim { --svc: var(--aim); } .svc-telegram { --svc: var(--telegram); } .svc-slack { --svc: var(--slack); } .svc-gchat { --svc: var(--gchat); }
 
 /* lists */
 .scroll { flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }

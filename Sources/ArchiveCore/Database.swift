@@ -42,6 +42,19 @@ public final class Database: @unchecked Sendable {
 
     var lastError: String { String(cString: sqlite3_errmsg(handle)) }
 
+    /// Copies this database, pages still in its WAL included, into a new file at `path` (SQLite's backup API).
+    public func backup(to path: String) throws {
+        let destination = try Database(path: path)
+        guard let job = sqlite3_backup_init(destination.handle, "main", handle, "main") else {
+            throw ArchiveError("cannot start a copy of the database: \(String(cString: sqlite3_errmsg(destination.handle)))")
+        }
+        let stepped = sqlite3_backup_step(job, -1)
+        let finished = sqlite3_backup_finish(job)
+        guard stepped == SQLITE_DONE, finished == SQLITE_OK else {
+            throw ArchiveError("the database copy failed: \(String(cString: sqlite3_errstr(stepped == SQLITE_DONE ? finished : stepped)))")
+        }
+    }
+
     public func exec(_ sql: String) throws {
         var err: UnsafeMutablePointer<CChar>?
         if sqlite3_exec(handle, sql, nil, nil, &err) != SQLITE_OK {

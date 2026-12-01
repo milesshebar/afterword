@@ -177,6 +177,6 @@ enum WhatsAppFixtures {
         #expect(ServiceKey.of(messageService: "skype") == .skype && ServiceKey.of(messageService: "whatsapp") == .whatsapp)
         #expect(ServiceKey.skype.label == "Skype" && ServiceKey.whatsapp.label == "WhatsApp")
         #expect(ServiceKey.whatsapp.messageServices == ["whatsapp"])
-        #expect(ServiceKey.allCases.sorted().map(\.rawValue) == ["imessage", "sms", "messenger", "instagram", "groupme", "skype", "whatsapp", "snapchat", "aim", "telegram", "slack"])
+        #expect(ServiceKey.allCases.sorted().map(\.rawValue) == ["imessage", "sms", "messenger", "instagram", "groupme", "skype", "whatsapp", "snapchat", "aim", "telegram", "slack", "gchat"])
     }
 }

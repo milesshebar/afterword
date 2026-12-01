@@ -9,9 +9,9 @@
    its person left as a card with a player and its machine transcript at its time (the same pages carry them). */
 'use strict';
 
-const SERVICES = ['imessage', 'sms', 'messenger', 'instagram', 'groupme', 'skype', 'whatsapp', 'snapchat', 'aim', 'telegram', 'slack'];
-const SERVICE_LABEL = { imessage: 'iMessage', sms: 'SMS', messenger: 'Messenger', instagram: 'Instagram', groupme: 'GroupMe', skype: 'Skype', whatsapp: 'WhatsApp', snapchat: 'Snapchat', aim: 'AIM', telegram: 'Telegram', slack: 'Slack' };
-const SERVICE_SHORT = { imessage: 'iMsg', sms: 'SMS', messenger: 'FB', instagram: 'IG', groupme: 'GM', skype: 'SK', whatsapp: 'WA', snapchat: 'SC', aim: 'AIM', telegram: 'TG', slack: 'SL' };
+const SERVICES = ['imessage', 'sms', 'messenger', 'instagram', 'groupme', 'skype', 'whatsapp', 'snapchat', 'aim', 'telegram', 'slack', 'gchat'];
+const SERVICE_LABEL = { imessage: 'iMessage', sms: 'SMS', messenger: 'Messenger', instagram: 'Instagram', groupme: 'GroupMe', skype: 'Skype', whatsapp: 'WhatsApp', snapchat: 'Snapchat', aim: 'AIM', telegram: 'Telegram', slack: 'Slack', gchat: 'Google Chat' };
+const SERVICE_SHORT = { imessage: 'iMsg', sms: 'SMS', messenger: 'FB', instagram: 'IG', groupme: 'GM', skype: 'SK', whatsapp: 'WA', snapchat: 'SC', aim: 'AIM', telegram: 'TG', slack: 'SL', gchat: 'GC' };
 const PAGE = 60, FIRST_PAGE = 40, SIDE = 30, MAX_WINDOW = 360, EDGE_PX = 700;
 
 const app = document.getElementById('app');

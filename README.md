@@ -54,6 +54,7 @@ To make a real app bundle in `build/Afterword.app`, run `scripts/bundle.sh`. It 
 | iChat / AIM | saved `.ichat` transcripts | `ichat-import` |
 | Telegram | Telegram for macOS `postbox/db/db_sqlite` (unencrypted, older versions) | `telegram-import` |
 | Slack | the desktop app's `IndexedDB` folder (and its cache for files) | `slack-import`, `slack-files-*` |
+| Google Chat (Talk, Hangouts) | Google Takeout: Gmail's `Chat.mbox` and the `Google Chat` folder | `gchat-mbox-import --me <your address>`, `google-chat-import` |
 | Calls | a `calls.tsv` you assemble from phone, Mac, WhatsApp and Skype logs (columns in `Sources/ArchiveCore/CallImporter.swift`) | `calls-import` |
 | Voicemails, voice memos, recorded meetings | a `recordings.tsv` plan plus machine transcripts | `recordings-import` |
 | Notes, Calendar, Contacts | iPhone backup databases or a Mac's own stores | `notes-import`, `calendar-import`, `iphone-contacts`, `contacts` |
@@ -84,7 +85,7 @@ sqlite3 ~/Library/Messages/chat.db ".backup /tmp/chat-snapshot.db"
 .build/release/archivectl verify
 ```
 
-Imports are idempotent: importing the same file again reports it as already imported. A later `chat.db` snapshot adds only what came after the previous cutoff. Day-sized options (`--until`, `--since`) are read in this Mac's time zone, or in `AFTERWORD_TIME_ZONE` if you set it.
+Imports are idempotent: importing the same file again reports it as already imported. A later `chat.db` snapshot adds only what came after the previous cutoff. Messages in Recently Deleted keep their conversation; `--place-orphans` also keeps deleted messages that name no recipient. Day-sized options (`--until`, `--since`) are read in this Mac's time zone, or in `AFTERWORD_TIME_ZONE` if you set it.
 
 When the same call or recording turns up in several logs, one copy wins and the others are linked to it. The winner follows the log's label: calls rank `phone-*`, `mac-*`, `android-xml`, `whatsapp-app`, `skype-*`, then the Messenger, Instagram and GroupMe lines (newer year first within a prefix; `late-<label>` for a log added after the table was built); recordings rank `memo-voicememos-*`, `vm-phone-*`, `memo-phone-*`. If your labels follow another scheme, list them in a JSON file and point `AFTERWORD_SOURCE_PRIORITY` at it: `{"calls": [...], "calls_added_later": [...], "recordings": [...]}`, each key optional, earlier entries winning (`Sources/ArchiveCore/SourcePriority.swift`). Every import re-links the whole table, so keep the file the same from one import to the next.
 
@@ -153,7 +154,7 @@ The archive is plain SQLite plus files, so anyone who can read the folder can re
 ## Limits
 
 - Phone numbers are normalized US-first: 10 digits, or 11 with a leading 1, become `+1...`; numbers with an explicit `+` or international prefix are kept as written. Archives of mostly non-US local numbers will match people less well.
-- Messages attachments that macOS has offloaded to iCloud are not fetched; they are noted on the message and can be attached later (`attachments-backfill`) once Messages downloads them.
+- Messages attachments that macOS has offloaded to iCloud are not fetched; they are noted on the message and can be attached later (`attachments-backfill`) once Messages downloads them. A note that still lists a file the archive already shows can be cleared with `offloaded-notes-clean` (a dry run unless `--apply`).
 - Encrypted iPhone backups must be decrypted first (`scripts/iphone-backup-stage.py`).
 - The Facebook 2011 importer has been checked against one real export only, so it runs only with `--allow-unverified-file`; run it with `--dry-run` first and read its ledger. That export prints times with no zone: they are read in `--zone` (default this machine's zone). The one export checked matched a fixed offset (UTC-04:00, no daylight saving) better than its named zone, so compare dry runs with your zone's name and with its fixed offset. `scripts/posts_read.py fb2011` requires `--zone` for the same reason.
 - `posts-media` (attaching post photos from a media plan, optionally linked to a PhotoPrism library) expects a plan you build yourself; its columns are in `Sources/ArchiveCore/PostsMedia.swift`.

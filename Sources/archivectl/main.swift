@@ -11,7 +11,7 @@ archivectl: \(Product.name) command line
 usage: archivectl [--archive <dir>] <command> [options]
 
 commands:
-  import [--origin <label>] [--me <name>] [--fb-zone <IANA zone>] [--until <YYYY-MM-DD>] [--since <YYYY-MM-DD>] [--skip-known] [--add-only] [--hold <file>] [--ledger <file>] [--attachments <dir>] <path...>
+  import [--origin <label>] [--me <name>] [--fb-zone <IANA zone>] [--until <YYYY-MM-DD>] [--since <YYYY-MM-DD>] [--skip-known] [--add-only] [--place-orphans] [--hold <file>] [--ledger <file>] [--attachments <dir>] <path...>
                                         import SMS Backup & Restore XML exports, unencrypted iPhone backup folders, and Meta
                                         "Download your information" HTML exports (Facebook Messenger, Instagram; the export's
                                         root folder, detected by your_facebook_activity/ or your_instagram_activity/).
@@ -30,6 +30,9 @@ commands:
                                         --add-only (chat.db; implies --skip-known) changes no row that existed before: a row matching an
                                         existing one is held, not linked; tapbacks only on rows this run wrote; titles only on new threads;
                                         --hold <file> leaves out the guids listed (one per line); --ledger <file> writes one TSV line per row
+                                        A row in Recently Deleted takes its chat from chat_recoverable_message_join. --place-orphans (chat.db) keeps
+                                        rows with no chat and no handle (deleted messages the phone kept): a reply goes into the conversation of
+                                        the message it replies to (thread_originator_guid), the rest into one "Recipient unknown" thread; a later snapshot that places one moves it
                                         A decrypted extract (a folder holding HomeDomain/Library/SMS/sms.db, as written by scripts/iphone-backup-stage.py
                                         under extracted/sms/) imports like a backup folder, attachments resolved from the same tree
                                         An unzipped Snapchat "My Data" export (json/chat_history.json + friends.json, chat_media/) is detected the same way:
@@ -56,6 +59,15 @@ commands:
   slack-listing <IndexedDB folder>      one line per cached message (ids, sha256 of the text), to compare with another reader; writes nothing
   ichat-import [--origin <label>] [--hold <file>] [--mark <file>] [--ledger <file>] <folder>   saved Messages / iChat transcripts (.ichat; AIM too), add-only:
                                         held by guid, placed in the thread their held messages sit in or a 1:1 with one other party
+  gchat-mbox-import [--dry-run] [--allow-incomplete] --me <address>... [--origin <label>] [--ledger <file.tsv>] <Chat.mbox>   Gmail's Chats label from Takeout
+                                        (Google Talk; --me is required), add-only, service gchat: 1:1s by the other address, rooms as group threads;
+                                        emails filed under Chats are left out and ledgered. --dry-run runs on a throwaway copy. Writes nothing when something is
+                                        unreadable or neither from nor to you (a 1:1 whose members are all --me
+                                        addresses counts), unless --allow-incomplete.
+  google-chat-import [--dry-run] [--allow-incomplete] [--me <address>]... [--origin <label>] [--ledger <file.tsv>] <Takeout Google Chat folder>   Hangouts /
+                                        Google Chat Takeout (Groups/*/messages.json), add-only, service gchat; attached files go to the
+                                        media store (not with --dry-run); a message both exports carry is held by the duplicate rule (one for one; a
+                                        message with files only by a row that has them all).
   notes-import [--label <name>] [--origin <where the file lives>] <NoteStore.sqlite or extracted/notes, or a Mac's NotesV7.storedata snapshot>   Notes (text bodies) into the
                                         additive note table; private, counts only (NotesV7: add-only, held by uid, title+created or text)
   fb-dyi-2011-import [--dry-run] [--zone <IANA|UTC±hh:mm>] [--origin <label>] [--me <name>] [--ledger <file.tsv>] [--allow-unverified-file] <export root>
@@ -95,6 +107,11 @@ commands:
   attachments-backfill [--dry-run] <staging folder>
                                         attach recovered Messages attachments by message guid from a staging folder (map.tsv + files/<guid>/),
                                         each checked against its SHA-256, and take their names out of the "offloaded to iCloud" note
+  offloaded-notes-clean [--apply] [--ledger <file>] <list.tsv>
+                                        take stale names out of "offloaded to iCloud" notes (message_id, name, sha256[, match]): only where the
+                                        row the apps show has that file under that name, extension included
+                                        (match = alias: under another) and the note reads
+                                        one way; dry run unless --apply
   contacts [--dry-run] [--label macos-contacts-<date>] [<AddressBook Sources folder>]
                                         store names from the Mac's Contacts (default ~/Library/Application Support/AddressBook/Sources;
                                         each store is copied with its WAL and only the copy is read) for handles already in the archive,
@@ -245,6 +262,8 @@ do {
         if let i = args.firstIndex(of: "--skip-known") { skipKnown = true; args.remove(at: i) }
         var addOnly = false
         if let i = args.firstIndex(of: "--add-only") { addOnly = true; args.remove(at: i) }
+        var placeOrphans = false
+        if let i = args.firstIndex(of: "--place-orphans") { placeOrphans = true; args.remove(at: i) }
         var holdKeys = Set<String>()
         if let i = args.firstIndex(of: "--hold") {
             guard i + 1 < args.count else { eprint("--hold needs a file of guids"); exit(2) }
@@ -273,8 +292,8 @@ do {
         let files = expandInputs(args)
         if files.isEmpty { eprint("nothing to import\n\n" + usage); exit(2) }
         if origin != nil, files.count > 1 { eprint("--origin applies to a single file or backup"); exit(2) }
-        if addOnly || !holdKeys.isEmpty || ledgerURL != nil {
-            guard files.count == 1, case .chatdb = files[0] else { eprint("--add-only, --hold and --ledger apply to a single chat.db snapshot"); exit(2) }
+        if addOnly || placeOrphans || !holdKeys.isEmpty || ledgerURL != nil {
+            guard files.count == 1, case .chatdb = files[0] else { eprint("--add-only, --place-orphans, --hold and --ledger apply to a single chat.db snapshot"); exit(2) }
         }
         let db = try Schema.openArchive(root: root)
         print("archive: \(root.url.path)")
@@ -365,7 +384,7 @@ do {
                     """)
                 case .chatdb(let f):
                     let rep = try MacChatDBImporter.importChatDB(at: f, into: db, root: root, until: until, since: since, skipKnown: skipKnown, attachmentsRoot: attachmentsRoot, origin: origin,
-                                                                 addOnly: addOnly, holdKeys: holdKeys, ledger: ledgerURL) { p in
+                                                                 addOnly: addOnly, holdKeys: holdKeys, ledger: ledgerURL, placeOrphans: placeOrphans) { p in
                         eprint("  \(pct(p))%  \(p.messages) rows")
                     }
                     let s = rep.stats
@@ -385,6 +404,9 @@ do {
                     """)
                     if s.addOnly == true {
                         print("  add-only    held (matches an existing row) \(s.heldMatches)   left out by --hold \(s.heldByList)   tapbacks on old rows left out \(s.reactionsOnOldRowsLeftOut)")
+                    }
+                    if s.recoverableChat > 0 || s.placeOrphans == true {
+                        print("  undelete    chat from Recently Deleted \(s.recoverableChat)\(s.placeOrphans == true ? "   no chat or handle: placed by the reply's thread \(s.placedByReply), in \"\(MacChatDBImporter.recipientUnknownTitle)\" \(s.placedRecipientUnknown), moved out of it \(s.movedFromUnknown)" : "")")
                     }
                 case .lastfm(let f):
                     let s = try LastfmImporter.importPull(at: f, into: db)
@@ -741,6 +763,44 @@ do {
           left out: no text \(s.leftOutEmpty)   no date \(s.leftOutNoDate)   no thread to place it \(s.leftOutNoThread)   held messages in two threads \(s.leftOutTwoThreads)   sender not a member \(s.leftOutSender)
         """)
 
+    case "gchat-mbox-import", "google-chat-import":
+        let dry = args.contains("--dry-run"); args.removeAll { $0 == "--dry-run" }
+        let allowIncomplete = args.contains("--allow-incomplete"); args.removeAll { $0 == "--allow-incomplete" }
+        var origin: String?, ledger: URL?, me: [String] = []
+        while let i = args.firstIndex(of: "--me") {
+            guard i + 1 < args.count, args[i + 1].contains("@") else { eprint("--me needs an address"); exit(2) }
+            me.append(args[i + 1]); args.removeSubrange(i...(i + 1))
+        }
+        for flag in ["--origin", "--ledger"] {
+            if let i = args.firstIndex(of: flag) {
+                guard i + 1 < args.count else { eprint("\(flag) needs a value"); exit(2) }
+                if flag == "--origin" { origin = args[i + 1] } else { ledger = URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath) }
+                args.removeSubrange(i...(i + 1))
+            }
+        }
+        guard args.count == 1 else { eprint("usage: archivectl \(command) [--dry-run] [--allow-incomplete] [--me <address>]... [--origin <label>] [--ledger <file.tsv>] <\(command == "google-chat-import" ? "Google Chat folder" : "Chat.mbox")>"); exit(2) }
+        if me.isEmpty && command == "gchat-mbox-import" { eprint("gchat-mbox-import needs --me <your address> (repeat it for each address you used)"); exit(2) }
+        let input = URL(fileURLWithPath: (args[0] as NSString).expandingTildeInPath)
+        let scratch = dry ? try Schema.openScratchCopy(of: root) : nil
+        defer { scratch?.discard() }
+        let db = try scratch?.db ?? Schema.openArchive(root: root)
+        let r = command == "google-chat-import"
+            ? try GoogleChatImporter.importTakeout(at: input, into: db, root: root, origin: origin, me: me, dryRun: dry, ledger: ledger,
+                                                   allowIncomplete: allowIncomplete)
+            : try GoogleChatImporter.importMbox(at: input, into: db, origin: origin, me: me, dryRun: dry, ledger: ledger,
+                                                allowIncomplete: allowIncomplete)
+        let s = r.stats
+        if r.status == .alreadyImported { print("this export was already imported (source \(r.sourceID)), skipped"); break }
+        func day(_ ms: Int64?) -> String { ms.map { String(GoogleChatImporter.iso($0).prefix(10)) } ?? "-" }
+        print("""
+        \(command == "google-chat-import" ? "Google Chat Takeout" : "Gmail Chats mbox")\(r.status == .dryRun ? " (DRY RUN, nothing written)" : ""): \(s.entries) \(command == "google-chat-import" ? "conversations" : "mail entries") (\(s.emailsLeftOut) emails left out, \(s.unreadable) unreadable), \(s.messages) messages; you = \(r.me.joined(separator: ", "))
+          new \(s.inserted) (\(s.system) system/call lines) in \(s.threadsNew) new threads, \(s.people) people, \(day(s.firstTsMs)) -> \(day(s.lastTsMs))   reactions \(s.reactions)   files \(s.attachments) (\(s.mediaNewFiles) new, \(fmtBytes(Int64(s.mediaNewBytes))); \(s.attachmentsMissing) missing)
+          held (already in the archive) \(s.heldMatches)\(s.heldLacksFiles > 0 ? " (\(s.heldLacksFiles) with a file the archive lacks: held-match-lacks-files in the --ledger)" : "")   repeated in the export \(s.repeatsInFile)
+          left out: empty \(s.leftOutEmpty)   gap markers \(s.leftOutGap)   room notices \(s.leftOutRoomNotice)   not yours \(s.leftOutNotMine)   bots \(s.leftOutBot)   no date \(s.leftOutNoDate)
+        """)
+        if !r.inferred.isEmpty { print("  of \"you\", taken from the export (not named by you): \(r.inferred.joined(separator: ", "))") }
+        if r.status == .dryRun, s.incomplete { print("  INCOMPLETE: a real run would write nothing without --allow-incomplete (check --me first)") }
+
     case "fb-dyi-2011-import":
         let dry = args.contains("--dry-run"); args.removeAll { $0 == "--dry-run" }
         let unverified = args.contains("--allow-unverified-file"); args.removeAll { $0 == "--allow-unverified-file" }
@@ -1005,6 +1065,29 @@ do {
         print("attachments-backfill\(dry ? " (dry run: nothing stored)" : ""): \(s.rows) map rows; attached \(s.attached) (" + s.byKind.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ") + ")")
         print("  already there \(s.alreadyThere)   message not in archive \(s.messageNotInArchive)   file missing \(s.fileMissing)   hash/size mismatch \(s.hashMismatch)   on duplicate rows \(s.onDuplicateRows)")
         print("  notes shortened \(s.notesShortened)   notes cleared \(s.notesCleared)   system lines restored \(s.systemLinesRestored)   name not in note \(s.nameNotInNote)   new files \(s.newFiles) / \(fmtBytes(Int64(s.newBytes)))")
+
+    case "offloaded-notes-clean":
+        let apply = args.contains("--apply")
+        args.removeAll { $0 == "--apply" }
+        var ledger: URL?
+        if let i = args.firstIndex(of: "--ledger") {
+            guard i + 1 < args.count else { eprint("--ledger needs a file"); exit(2) }
+            ledger = URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath); args.removeSubrange(i...(i + 1))
+        }
+        guard args.count == 1 else { eprint("usage: archivectl offloaded-notes-clean [--apply] [--ledger <file>] <list.tsv: message_id, name, sha256[, match]>"); exit(2) }
+        let db = try Schema.openArchive(root: root, readOnly: !apply)
+        let r = try OffloadedNotesClean.run(list: URL(fileURLWithPath: (args[0] as NSString).expandingTildeInPath), into: db, apply: apply)
+        if apply { try? db.exec("PRAGMA wal_checkpoint(TRUNCATE)") }
+        if let ledger { try ImportLedger.publish(r.ledger, to: ledger) }
+        let s = r.stats
+        switch r.status {
+        case .alreadyApplied: print("offloaded-notes-clean: this list was already applied, nothing changed")
+        case .dryRun: print("offloaded-notes-clean (dry run: nothing written; --apply writes)")
+        case .applied: print("offloaded-notes-clean: applied")
+        }
+        print("  \(s.rows) rows: notes cleared \(s.cleared), shortened \(s.shortened), system lines restored \(s.systemLinesRestored); messages changed \(s.messagesChanged)")
+        print("  left as they are: not listed \(s.notListed), ambiguous \(s.ambiguous), file not on the shown row \(s.notOnShownRow), "
+              + "file has another name \(s.nameDiffers), file already used \(s.fileUsedUp), message missing \(s.messageMissing)")
 
     case "relink":
         let db = try Schema.openArchive(root: root)

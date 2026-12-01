@@ -278,20 +278,68 @@ public enum Schema {
         return db
     }
 
+    /// A dry run's database: a throwaway copy of the archive's (an empty one when there is no archive yet), so the archive itself is
+    /// only read: nothing in it is changed or migrated and its journal mode stays. Call `discard` when done.
+    public static func openScratchCopy(of root: ArchiveRoot) throws -> (db: Database, discard: () -> Void) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("archive-dry-run-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        let discard = { _ = try? FileManager.default.removeItem(at: dir) }
+        do {
+            let copy = dir.appendingPathComponent("archive.sqlite").path
+            if FileManager.default.fileExists(atPath: root.databaseURL.path) {
+                if let problem = root.mediaProblem { throw ArchiveError(problem) }
+                // A local WAL-mode database with no -wal beside it (a fresh copy, or one whose last writer removed it) is whole
+                // in its main file, and SQLite refuses a plain read-only open of it: that one is read as immutable. An immutable
+                // open (that one, or a network or read-only root's) takes no locks, so a copy made while someone came along is
+                // thrown away.
+                let before = writeMarks(root.databaseURL)
+                let whole = !root.opensImmutable && isWALMode(root.databaseURL) && !before.hasWAL
+                let source = whole ? try Database(path: root.databaseURL.path, readOnly: true, immutable: true)
+                    : try openArchive(root: root, readOnly: true)
+                try source.backup(to: copy)
+                if whole || root.opensImmutable, writeMarks(root.databaseURL) != before {
+                    throw ArchiveError("the archive was opened or written while the dry run was copying it: run it again")
+                }
+            }
+            let db = try Database(path: copy)
+            try db.exec("PRAGMA foreign_keys = ON")
+            try migrate(db)
+            return (db, { discard() })
+        } catch {
+            discard()
+            throw error
+        }
+    }
+
     /// `immutable=1` ignores any -wal file, so a copy that still carries WAL state would open silently stale or empty.
     /// Refuse instead of showing a wrong archive.
     static func requirePreparedForMove(root: ArchiveRoot) throws {
         let fm = FileManager.default
         let wal = root.url.appendingPathComponent("archive.sqlite-wal").path
         let walSize = ((try? fm.attributesOfItem(atPath: wal))?[.size] as? NSNumber)?.intValue ?? 0
-        var walMode = false
-        if let h = try? FileHandle(forReadingFrom: root.databaseURL) {
-            defer { try? h.close() }
-            if let d = try? h.read(upToCount: 20), d.count >= 20 { walMode = d[18] == 2 || d[19] == 2 }
-        }
-        if walSize > 0 || walMode {
+        if walSize > 0 || isWALMode(root.databaseURL) {
             throw ArchiveError("This copy wasn't prepared for moving: run `archivectl prepare-move` on the original and copy again.")
         }
+    }
+
+    /// What the database file's header says (bytes 18 and 19), without opening it.
+    private static func isWALMode(_ database: URL) -> Bool {
+        guard let h = try? FileHandle(forReadingFrom: database) else { return false }
+        defer { try? h.close() }
+        guard let d = try? h.read(upToCount: 20), d.count >= 20 else { return false }
+        return d[18] == 2 || d[19] == 2
+    }
+
+    /// What changes when a writer comes to a database: the main file (replaced, resized, rewritten) or a -wal beside it.
+    struct WriteMarks: Equatable {
+        var file: Int, size: Int, modified: Date?, hasWAL: Bool
+    }
+
+    static func writeMarks(_ database: URL) -> WriteMarks {
+        let database = database.resolvingSymlinksInPath()      // SQLite keeps the -wal beside the file a link points to
+        let a = try? FileManager.default.attributesOfItem(atPath: database.path)
+        return WriteMarks(file: (a?[.systemFileNumber] as? NSNumber)?.intValue ?? 0, size: (a?[.size] as? NSNumber)?.intValue ?? 0,
+                          modified: a?[.modificationDate] as? Date, hasWAL: FileManager.default.fileExists(atPath: database.path + "-wal"))
     }
 
     /// ("message", "kind") for "ALTER TABLE message ADD COLUMN kind TEXT".

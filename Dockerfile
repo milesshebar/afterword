@@ -6,6 +6,8 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends libsqli
 WORKDIR /src
 COPY Package.swift ./
 COPY Sources ./Sources
+# Package.swift declares the test target, so SwiftPM needs its folder to load the package even to build the product alone.
+COPY Tests ./Tests
 RUN swift build -c release --product archivectl \
  && mkdir -p /out && cp "$(swift build -c release --product archivectl --show-bin-path)/archivectl" /out/
 
