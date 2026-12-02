@@ -19,3 +19,8 @@ secrets/*
 !secrets/app.env.example
 cache/
 .env
+
+# private-overlay symlinks in a local checkout, never tracked
+CLAUDE.local.md
+BACKLOG.md
+.claude/
