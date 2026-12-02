@@ -42,9 +42,10 @@ public struct ReactionInfo: Sendable, Hashable {
 /// Which messages a view shows: the canonical messages of these threads (one thread, or all of a person's 1:1 threads),
 /// optionally limited to some services. Messages are ordered by `(ts_ms, id)` across the threads.
 public struct MessageScope: Sendable, Hashable {
+    /// Sorted, each thread once: a repeated thread would add a second arm to a page and show its messages twice.
     public var threadIDs: [Int64]
     public var services: Set<ServiceKey>?
-    public init(threads: [Int64], services: Set<ServiceKey>? = nil) { threadIDs = threads.sorted(); self.services = services }
+    public init(threads: [Int64], services: Set<ServiceKey>? = nil) { threadIDs = Array(Set(threads)).sorted(); self.services = services }
     public init(thread: Int64) { threadIDs = [thread]; services = nil }
     var serviceFiltered: Bool { if let s = services { return s.count < ServiceKey.allCases.count }; return false }
 }

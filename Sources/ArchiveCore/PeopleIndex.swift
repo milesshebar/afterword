@@ -42,7 +42,8 @@ public struct Person: Sendable, Identifiable, Hashable {
     public var renamedTo: String?
     public var hidden: Bool
     public var name: String? { renamedTo ?? archiveName }
-    public var threadIDs: [Int64] { handles.flatMap(\.threadIDs).sorted() }
+    /// Each thread once, sorted: two handles of one person can both be members of the same thread.
+    public var threadIDs: [Int64] { Array(Set(handles.flatMap(\.threadIDs))).sorted() }
     /// Real usernames (high confidence), sorted, and the possible ones (low), which are not repeated among the real ones.
     public var usernames: [String] { Array(Set(handles.compactMap(\.username))).sorted() }
     public var possibleUsernames: [String] { Array(Set(handles.compactMap(\.possibleUsername)).subtracting(usernames)).sorted() }
