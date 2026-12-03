@@ -14,6 +14,8 @@ APP="build/$APP_EXECUTABLE.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/$APP_EXECUTABLE"
+# The icon is drawn and rendered by scripts/make-icon.py; the .icns is committed, so a build needs no renderer.
+cp assets/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -25,6 +27,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key><string>$APP_NAME</string>
     <key>CFBundleExecutable</key><string>$APP_EXECUTABLE</string>
     <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundleShortVersionString</key><string>${MA_VERSION:-1.0}</string>
     <key>CFBundleVersion</key><string>${MA_BUILD:-1}</string>
     <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

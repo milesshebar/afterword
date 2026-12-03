@@ -167,6 +167,7 @@ The archive is plain SQLite plus files, so anyone who can read the folder can re
 | Script | Purpose |
 |---|---|
 | `scripts/bundle.sh` | build and sign `build/<name>.app` |
+| `scripts/make-icon.py` | draw the app and web icons (`assets/icon/`) and render `assets/AppIcon.icns` and the web app's PNGs (needs `rsvg-convert`) |
 | `scripts/release-app.sh DEST` | publish a signed build for the optional self-updater |
 | `scripts/install-app.sh [HOST]` | install a signed build in `~/Applications`, here or over SSH |
 | `scripts/selfcheck.sh [outdir] [scale]` | seed a demo archive and render the app's main views to PNGs, with timings |
@@ -196,6 +197,7 @@ Sources/ArchiveApp    the SwiftUI Mac app (product name from Package.swift)
 Sources/CSQLite       the system SQLite module map for Linux
 Tests/                Swift tests
 web/                  the web app's static page
+assets/               the app icon: its drawings and the rendered .icns
 scripts/              helpers and their tests
 ```
 
