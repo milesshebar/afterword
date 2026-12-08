@@ -591,3 +591,31 @@ extension TestArchive {
         #expect(try t.db.userVersion() == Schema.currentVersion)
     }
 }
+
+/// iOS 5 group iMessages: group_id is 0 and the room name points at a madrid_chat row whose participants plist lists the others.
+@Suite struct LegacyGroupIMessageTests {
+    @Test func aGroupIMessageIsThreadedByItsRoomNotAsAOneToOne() throws {
+        let t = try TestArchive(); defer { t.cleanup() }
+        let fx = BackupFixture(under: t.dir, name: "legacy-room")
+        fx.addSMSDatabase(nested: false) { db in
+            for s in IOSFixtures.legacySchema { try db.exec(s) }
+            try db.exec("CREATE TABLE madrid_chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, style INTEGER, state INTEGER, account_id TEXT, properties BLOB, chat_identifier TEXT, service_name TEXT, guid TEXT, room_name TEXT, account_login TEXT, participants BLOB)")
+            let plist = try PropertyListSerialization.data(fromPropertyList: ["+12125550111", "+12125550122"], format: .binary, options: 0)
+            try db.exec("INSERT INTO madrid_chat(style, room_name, chat_identifier, participants) VALUES (43, 'chat900', 'chat900', \(IOSFixtures.hex(plist)))")
+            let unix: Int64 = 1_105_272_000
+            try db.exec("""
+                INSERT INTO message(address, date, text, flags, group_id, madrid_handle, madrid_guid, madrid_roomname, is_madrid, madrid_flags) VALUES
+                    (NULL, \(IOSFixtures.apple(unix)), 'room hello from alice', 0, 0, '+12125550111', 'R-1', 'chat900', 1, 12289),
+                    (NULL, \(IOSFixtures.apple(unix + 30)), 'room reply from me', 0, 0, '+12125550111', 'R-2', 'chat900', 1, 36869),
+                    (NULL, \(IOSFixtures.apple(unix + 60)), 'just alice', 0, 0, '+12125550111', 'R-3', NULL, 1, 12289);
+                """)
+        }
+        fx.writeManifestMBDB()
+        let s = try t.importBackup(fx).stats
+        #expect(s.inserted == 3 && s.orphansSkipped == 0)
+        #expect(try t.db.scalarInt("SELECT is_group FROM thread WHERE key = '+12125550111|+12125550122'") == 1)
+        #expect(try t.db.scalarInt("SELECT count(*) FROM message m JOIN thread th ON th.id = m.thread_id WHERE th.is_group = 1") == 2)
+        #expect(try t.db.scalarInt("SELECT is_group FROM thread WHERE key = '+12125550111'") == 0)
+        #expect(try t.db.scalarString("SELECT h.normalized FROM message m JOIN handle h ON h.id = m.sender_handle_id WHERE m.body = 'room hello from alice'") == "+12125550111")
+    }
+}

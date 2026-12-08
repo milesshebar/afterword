@@ -348,11 +348,23 @@ public enum IOSBackupImporter {
                 let g = try sms.prepare("SELECT group_id, address FROM group_member ORDER BY group_id, ROWID")
                 while try g.step() { if let a = g.string(1)?.nilIfEmpty { members[g.int(0), default: []].append(a) } }
             }
+            // iOS 5 keeps group iMessages out of msg_group (group_id 0): the room name on the message names a madrid_chat row whose
+            // `participants` is a property list of the other people's handles.
+            var roomMembers: [String: [String]] = [:]
+            if try sms.tableExists("madrid_chat"), try sms.hasColumn("madrid_chat", "room_name"), try sms.hasColumn("madrid_chat", "participants") {
+                let r = try sms.prepare("SELECT room_name, participants FROM madrid_chat WHERE room_name IS NOT NULL AND room_name != '' ORDER BY ROWID")
+                while try r.step() {
+                    guard let room = r.string(0), let blob = r.blob(1),
+                          let list = try? PropertyListSerialization.propertyList(from: blob, options: [], format: nil) as? [String] else { continue }
+                    let handles = list.compactMap { $0.nilIfEmpty }
+                    if !handles.isEmpty { roomMembers[room] = handles }
+                }
+            }
             let total = Int(try sms.scalarInt("SELECT count(*) FROM message"))
             let msgs = try sms.prepare("""
                 SELECT m.ROWID, \(try col("address")), \(try col("date")), \(try col("text")), \(try col("flags")), \(try col("group_id")),
                        \(try col("subject")), \(try col("madrid_attributedBody")), \(try col("madrid_handle")), \(try col("madrid_guid")),
-                       \(try col("is_madrid")), \(try col("madrid_flags"))
+                       \(try col("is_madrid")), \(try col("madrid_flags")), \(try col("madrid_roomname"))
                 FROM message m ORDER BY m.ROWID
                 """)
             var pieces: Statement? = nil
@@ -381,6 +393,10 @@ public enum IOSBackupImporter {
                 var participants: [String] = []
                 var inGroup = false
                 if let gid = msgs.optInt(5), let m = members[gid], !m.isEmpty { participants = m; inGroup = m.count > 1 }
+                else if isMadrid, let room = msgs.string(12)?.nilIfEmpty, var m = roomMembers[room] {
+                    if let h = madridHandle, !m.contains(h) { m.append(h) }            // a sender the chat's list lacks is still in the room
+                    participants = m; inGroup = m.count > 1
+                }
                 else if let o = other { participants = [o] }
                 if participants.isEmpty { stats.orphansSkipped += 1; continue }
                 // SMS: flags bit 0 = sent (2 received, 3 sent). iMessage rows all have flags 0; their direction is madrid_flags bit 2.
