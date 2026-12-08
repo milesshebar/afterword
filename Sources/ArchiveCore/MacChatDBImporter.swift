@@ -354,8 +354,10 @@ public enum MacChatDBImporter {
                 return ([], nil)
             }
             var unknownThread: Int64? = nil
+            // hide_attachment marks the payloads behind link previews and app balloons (no file, not a picture the person sent).
+            let hideCol = try chat.hasColumn("attachment", "hide_attachment") ? "a.hide_attachment" : "0"
             let atts = try chat.prepare("""
-                SELECT a.filename, a.transfer_name, a.mime_type
+                SELECT a.filename, a.transfer_name, a.mime_type, \(hideCol)
                 FROM message_attachment_join j JOIN attachment a ON a.ROWID = j.attachment_id
                 WHERE j.message_id = ? ORDER BY j.attachment_id
                 """)
@@ -447,7 +449,17 @@ public enum MacChatDBImporter {
                 var referenced = 0
                 atts.bind(1, msgs.int(0))
                 while try atts.step() {
-                    guard let stored = atts.string(0)?.nilIfEmpty else { continue }
+                    guard let stored = atts.string(0)?.nilIfEmpty else {
+                        // No path at all: Messages knows the file (name, size) but never downloaded it. Keep the message as an
+                        // offloaded one, unless the row is a hidden link-preview or balloon payload.
+                        if atts.int(3) == 0, let transfer = atts.string(1)?.nilIfEmpty {
+                            referenced += 1
+                            stats.attachmentsReferenced += 1
+                            stats.attachmentsMissing += 1
+                            missingNames.append(transfer)
+                        }
+                        continue
+                    }
                     referenced += 1
                     stats.attachmentsReferenced += 1
                     let name = atts.string(1)?.nilIfEmpty ?? (stored as NSString).lastPathComponent
