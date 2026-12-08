@@ -105,7 +105,11 @@ public struct PeopleIndex: Sendable {
         out.source = source
         out.overrides = overrides
         out.ambiguous = ambiguous
-        for (_, ids) in members {
+        // A 1:1 thread can have two members who are different people (a number and an account that share one conversation). It
+        // belongs to the person with the lowest id, whatever order the dictionary yields: it used to go to whichever came last,
+        // so the same data gave a different list (and a different people count) from one start to the next.
+        for key in members.keys.sorted() {
+            let ids = members[key] ?? []
             let sorted = ids.sorted()
             let hs: [PersonHandle] = sorted.compactMap { id in
                 guard let h = byID[id] else { return nil }
@@ -124,7 +128,7 @@ public struct PeopleIndex: Sendable {
             out.persons[p.id] = p
             for h in hs {
                 out.personOfHandle[h.handleID] = p.id
-                for t in h.threadIDs { out.personOfThread[t] = p.id }
+                for t in h.threadIDs where out.personOfThread[t] == nil { out.personOfThread[t] = p.id }
             }
         }
         return out
