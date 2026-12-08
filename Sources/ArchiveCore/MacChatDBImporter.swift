@@ -356,8 +356,10 @@ public enum MacChatDBImporter {
             var unknownThread: Int64? = nil
             // hide_attachment marks the payloads behind link previews and app balloons (no file, not a picture the person sent).
             let hideCol = try chat.hasColumn("attachment", "hide_attachment") ? "a.hide_attachment" : "0"
+            // OS X 10.7 and 10.8 databases have no transfer_name (the file's own name is then the end of its path).
+            let transferCol = try chat.hasColumn("attachment", "transfer_name") ? "a.transfer_name" : "NULL"
             let atts = try chat.prepare("""
-                SELECT a.filename, a.transfer_name, a.mime_type, \(hideCol)
+                SELECT a.filename, \(transferCol), a.mime_type, \(hideCol)
                 FROM message_attachment_join j JOIN attachment a ON a.ROWID = j.attachment_id
                 WHERE j.message_id = ? ORDER BY j.attachment_id
                 """)

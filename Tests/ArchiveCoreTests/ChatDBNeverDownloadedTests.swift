@@ -39,3 +39,30 @@ import Foundation
         #expect(try t.db.scalarString("SELECT body FROM message WHERE source_key = 'ios:P-3'") == "with words")
     }
 }
+
+/// A chat.db from OS X 10.7 or 10.8 has no `attachment.transfer_name` (nor `hide_attachment`); it must import, not fail on the query.
+@Suite struct OldChatDBSchemaTests {
+    @Test func aChatDBWithoutTransferNameStillImports() throws {
+        let t = try TestArchive(); defer { t.cleanup() }
+        let url = t.dir.appendingPathComponent("chat.db")
+        let ns = IOSFixtures.appleNS
+        let base = ChatDBFixtures.t
+        try ChatDBFixtures.make(at: url) { db in
+            try db.exec("ALTER TABLE attachment DROP COLUMN transfer_name")
+            try db.exec("""
+                INSERT INTO handle(id, service) VALUES ('+12125550111','iMessage');
+                INSERT INTO chat(guid, style, chat_identifier, service_name, display_name) VALUES ('iMessage;-;+12125550111', 45, '+12125550111', 'iMessage', NULL);
+                INSERT INTO chat_handle_join VALUES (1,1);
+                INSERT INTO message(guid, text, handle_id, service, date, is_from_me) VALUES
+                    ('O-1', 'old hello', 1, 'iMessage', \(ns(base)), 0),
+                    ('O-2', char(65532), 1, 'iMessage', \(ns(base + 60)), 0);
+                INSERT INTO chat_message_join VALUES (1,1),(1,2);
+                INSERT INTO attachment(guid, filename, mime_type) VALUES ('OA1', NULL, 'image/png');
+                INSERT INTO message_attachment_join VALUES (2,1);
+                """)
+        }
+        let s = try t.importChatDB(url, until: nil, attachments: t.dir.appendingPathComponent("none")).stats
+        #expect(s.messagesParsed == 2)
+        #expect(try t.db.scalarString("SELECT body FROM message WHERE source_key = 'ios:O-1'") == "old hello")
+    }
+}
