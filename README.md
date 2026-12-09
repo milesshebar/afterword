@@ -4,8 +4,6 @@
 
 Years of conversations are scattered across services, some still running and some long gone. Afterword rebuilds them from the exports and backups you already have into one archive on your own disk: iMessage, SMS, Messenger, Instagram, WhatsApp, Telegram, Slack, Snapchat, GroupMe, Skype, AIM, voicemail and more, with each person's messages merged into one timeline. You own it, it never leaves your machine, and a Mac app and a small web viewer let you read it.
 
-*The image shows invented people and messages.*
-
 ## What it does
 
 - **Reads the services that died, not just the living ones.** Besides iPhone backups (back to iOS 5), the Mac's own Messages database, Android SMS exports and Meta's Messenger and Instagram exports, it reads formats few tools touch: iChat and AIM transcripts, Skype 5's `main.db`, Telegram for macOS, the Slack desktop app's cached state (no export needed), Snapchat and GroupMe exports, WhatsApp's iPhone database and the 2011-era Facebook download.
