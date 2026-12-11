@@ -24,13 +24,14 @@ public struct ListRoll: Sendable {
 }
 
 public enum PeopleList {
-    /// Rolls per-thread summaries up to people. Group threads stay separate rows. Hidden Meta threads and people hidden
-    /// by the user are left out unless `includeHidden`.
+    /// Rolls per-thread summaries up to people. Group threads, hand-set group chats included, stay separate rows. Hidden Meta threads
+    /// and people hidden by the user are left out unless `includeHidden`.
     public static func roll(conversations: [ConversationSummary], index: PeopleIndex, includeHidden: Bool) -> ListRoll {
         var rows: [Int64: PersonRow] = [:]
         var previewTs: [Int64: Int64] = [:]
         var groups: [ConversationSummary] = [], orphans: [ConversationSummary] = []
-        for c in conversations {
+        // a thread whose anonymous member the user marked as a group chat is a group row (its handle is no person)
+        for c in GroupChats.apply(conversations, overrides: index.overrides) {
             if c.hidden && !includeHidden { continue }
             if c.isGroup { groups.append(c); continue }
             guard let pid = index.personOfThread[c.id], let person = index.persons[pid] else { orphans.append(c); continue }

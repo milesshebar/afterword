@@ -14,10 +14,27 @@ public struct OverrideSet: Sendable, Equatable {
     public var renames: [String: Rename] = [:]
     /// Handles whose person is hidden from the list (a person is hidden when all its handles are).
     public var hidden: Set<String> = []
+    /// Anonymous handles the user said are a group chat, not a person (a per-thread placeholder such as a deactivated account's
+    /// "Facebook user" that stands for several people): handle -> the group's title and members, as the user gave them.
+    public var groups: [String: GroupChat] = [:]
     public struct Rename: Sendable, Equatable { public var name: String; public var at: Int64 }
+    /// A group chat set by hand: an optional title and the people the user said were in it.
+    public struct GroupChat: Sendable, Equatable, Hashable {
+        public var title: String?
+        public var members: [GroupMember]
+        public var at: Int64
+        public init(title: String?, members: [GroupMember], at: Int64) { self.title = title; self.members = members; self.at = at }
+    }
+    /// One member of a group chat set by hand: a handle of a person in the archive (its normalized spelling, stable while person ids
+    /// move) and the name it was given, or only a name (someone with no handle in the archive).
+    public struct GroupMember: Sendable, Equatable, Hashable {
+        public var handle: String?
+        public var name: String
+        public init(handle: String?, name: String) { self.handle = handle; self.name = name }
+    }
     public init() {}
-    public var isEmpty: Bool { links.isEmpty && detached.isEmpty && renames.isEmpty && hidden.isEmpty }
-    public var count: Int { links.count + detached.count + renames.count + hidden.count }
+    public var isEmpty: Bool { links.isEmpty && detached.isEmpty && renames.isEmpty && hidden.isEmpty && groups.isEmpty }
+    public var count: Int { links.count + detached.count + renames.count + hidden.count + groups.count }
 }
 
 public final class PeopleOverrides {
@@ -41,8 +58,9 @@ public final class PeopleOverrides {
     }
 
     /// people.sqlite schema version. 0 = the four correction tables; 1 adds `reject` (pairs the user said are not the same person)
-    /// and `decision` (the review site's undo log). Both are plain new tables, so an older build reading the file never notices.
-    public static let schemaVersion = 1
+    /// and `decision` (the review site's undo log); 2 adds `group_chat` and `group_member` (anonymous handles that are a group chat,
+    /// and who was in it). All are plain new tables, so an older build reading the file never notices.
+    public static let schemaVersion = 2
 
     /// Brings the file up to `schemaVersion`. Idempotent; runs in one transaction; a file that already holds corrections is
     /// copied to `people.sqlite.pre-v1` first (once) so the change can always be taken back.
@@ -58,6 +76,7 @@ public final class PeopleOverrides {
             try createSchema(db)
             try db.exec("CREATE TABLE IF NOT EXISTS reject (a TEXT NOT NULL, b TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (a, b)) WITHOUT ROWID")
             try db.exec("CREATE TABLE IF NOT EXISTS decision (id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, at INTEGER NOT NULL, undone INTEGER NOT NULL DEFAULT 0, label TEXT, payload TEXT NOT NULL)")
+            try createGroupTables(db)
             try db.setUserVersion(schemaVersion)
         }
     }
@@ -67,6 +86,13 @@ public final class PeopleOverrides {
         try db.exec("CREATE TABLE IF NOT EXISTS detach (handle TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
         try db.exec("CREATE TABLE IF NOT EXISTS rename (handle TEXT PRIMARY KEY, name TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID")
         try db.exec("CREATE TABLE IF NOT EXISTS hide (handle TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID")
+    }
+
+    /// v2: `group_chat` marks an anonymous handle as a group chat (never a person); `group_member` lists its members, each a person's
+    /// handle (`member`, normalized) with the name it was given, or a name alone (`member` empty). `seq` keeps the user's order.
+    static func createGroupTables(_ db: Database) throws {
+        try db.exec("CREATE TABLE IF NOT EXISTS group_chat (handle TEXT PRIMARY KEY, title TEXT, at INTEGER NOT NULL) WITHOUT ROWID")
+        try db.exec("CREATE TABLE IF NOT EXISTS group_member (handle TEXT NOT NULL, seq INTEGER NOT NULL, member TEXT NOT NULL, name TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (handle, seq)) WITHOUT ROWID")
     }
 
     /// Reads the overrides without creating anything. A missing file is an empty set.
@@ -97,7 +123,59 @@ public final class PeopleOverrides {
             let st = try db.prepare("SELECT handle FROM hide")
             while try st.step() { if let h = st.string(0) { s.hidden.insert(h) } }
         }
+        if try db.tableExists("group_chat") {
+            let st = try db.prepare("SELECT handle, title, at FROM group_chat")
+            while try st.step() {
+                guard let h = st.string(0), !h.isEmpty else { continue }
+                let t = st.string(1)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                s.groups[h] = OverrideSet.GroupChat(title: (t?.isEmpty ?? true) ? nil : t, members: [], at: st.int(2))
+            }
+            if try db.tableExists("group_member") {
+                let mt = try db.prepare("SELECT handle, member, name FROM group_member ORDER BY handle, seq")
+                while try mt.step() {
+                    guard let h = mt.string(0), s.groups[h] != nil else { continue }
+                    let m = mt.string(1) ?? ""
+                    s.groups[h]!.members.append(OverrideSet.GroupMember(handle: m.isEmpty ? nil : m, name: mt.string(2) ?? ""))
+                }
+            }
+        }
         return s
+    }
+
+    // MARK: group chats set by hand
+
+    /// Marks `handle` (an anonymous per-thread handle) as a group chat with this title and these members, replacing what was stored
+    /// for it. Returns what was stored before (nil: it was not a group), so the change can be put back with `restoreGroup`.
+    @discardableResult
+    public func setGroup(_ handle: String, title: String?, members: [OverrideSet.GroupMember]) throws -> OverrideSet.GroupChat? {
+        let h = handle.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !h.isEmpty else { throw ArchiveError("a group chat needs its handle") }
+        let before = try read().groups[h]
+        let t = title?.trimmingCharacters(in: .whitespacesAndNewlines)
+        try restoreGroup(h, OverrideSet.GroupChat(title: (t?.isEmpty ?? true) ? nil : t, members: members, at: now()))
+        return before
+    }
+
+    /// Puts a group back exactly as given (nil: the handle is no longer a group chat).
+    public func restoreGroup(_ handle: String, _ group: OverrideSet.GroupChat?) throws {
+        try tx {
+            for sql in ["DELETE FROM group_member WHERE handle = ?", "DELETE FROM group_chat WHERE handle = ?"] {
+                let st = try db.prepare(sql); st.bind(1, handle); try st.run()
+            }
+            guard let g = group else { return }
+            let ins = try db.prepare("INSERT INTO group_chat(handle, title, at) VALUES (?,?,?)")
+            ins.bind(1, handle).bind(2, g.title).bind(3, g.at)
+            try ins.run()
+            let mem = try db.prepare("INSERT INTO group_member(handle, seq, member, name, at) VALUES (?,?,?,?,?)")
+            var seen = Set<String>()
+            for (i, m) in g.members.enumerated() {
+                let name = m.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                let key = m.handle ?? "name:" + name.lowercased()
+                guard !(m.handle == nil && name.isEmpty), seen.insert(key).inserted else { continue }
+                mem.bind(1, handle).bind(2, Int64(i)).bind(3, m.handle ?? "").bind(4, name).bind(5, g.at)
+                try mem.run()
+            }
+        }
     }
 
     private func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }

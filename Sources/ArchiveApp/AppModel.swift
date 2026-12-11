@@ -205,9 +205,10 @@ final class AppModel {
             let loaded = try await Task.detached(priority: .userInitiated) { () -> Loaded in
                 let r = try ArchiveReader(root: root)
                 let s = try ArchiveReader(root: root)
-                let convs = try r.conversations(includeHidden: true)
+                let overrides = PeopleOverrides.read(root: root)
+                let convs = GroupChats.apply(try r.conversations(includeHidden: true), overrides: overrides)
                 let tp = Date()
-                let idx = try r.people(overrides: PeopleOverrides.read(root: root))
+                let idx = try r.people(overrides: overrides)
                 return Loaded(reader: r, search: s, overview: try r.overview(), conversations: convs, months: try r.monthCounts(),
                               people: idx, peopleSeconds: Date().timeIntervalSince(tp), calls: (try? r.callCountsByHandle()) ?? [:],
                               voicemails: (try? r.voicemailCountsByHandle()) ?? [:])
@@ -274,7 +275,14 @@ final class AppModel {
         let idx = try? await Task.detached(priority: .userInitiated) {
             try reader.people(overrides: PeopleOverrides.read(root: root), extraNames: extra)
         }.value
-        if let idx { people = idx; peopleSeconds = Date().timeIntervalSince(t0) }
+        if let idx {
+            people = idx; peopleSeconds = Date().timeIntervalSince(t0)
+            // a group chat set by hand since the load (people.sqlite) shows as a group now
+            if !idx.overrides.groups.isEmpty {
+                allConversations = GroupChats.apply(allConversations, overrides: idx.overrides)
+                conversationByID = Dictionary(allConversations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+            }
+        }
         rebuildRows()
         // The open person may have been renumbered by a merge or split.
         if case .person(let pid) = selection, people.persons[pid] == nil { select(nil) }
@@ -284,6 +292,19 @@ final class AppModel {
 
     func memberName(_ m: ThreadMember) -> String {
         contacts.names[m.normalized] ?? m.archiveName ?? Fmt.phone(m.normalized)
+    }
+
+    /// A message's sender as a bubble shows it: in a group chat set by hand the anonymous voices are "Member A" / "Member B", never a name.
+    func senderName(of row: MessageRow) -> String {
+        if let g = conversationByID[row.threadID]?.handGroup, let v = GroupChats.voice(senderNormalized: row.senderNormalized, isFromMe: row.isFromMe, in: g) { return v }
+        return senderName(normalized: row.senderNormalized, archiveName: row.senderArchiveName)
+    }
+
+    /// "Members (by hand): ..." for an open group chat set by hand (nil otherwise).
+    var selectionByHandLine: String? {
+        guard case .thread(let t) = selection, let g = conversationByID[t]?.handGroup else { return nil }
+        let names = GroupChats.memberNames(g) { n in self.people.person(normalized: n).map(self.displayName) }
+        return (GroupChats.membersLine(names) ?? "Group chat (set by hand)") + " · lines show as Member A and Member B"
     }
 
     func senderName(normalized: String?, archiveName: String?) -> String {
@@ -592,7 +613,7 @@ final class AppModel {
         }
         listTask = Task {
             let list = try? await Task.detached { try reader.conversations(range: range, includeHidden: true) }.value
-            if self.monthFilter == m, let list { self.rangeConversations = list; self.rebuildRows() }
+            if self.monthFilter == m, let list { self.rangeConversations = GroupChats.apply(list, overrides: self.people.overrides); self.rebuildRows() }
         }
     }
 

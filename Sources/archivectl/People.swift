@@ -8,9 +8,15 @@ private func personMix(_ p: Person) -> String {
 }
 
 /// `archivectl people ...`: the by-person grouping and the user's corrections to it.
+/// A person's name as the command line prints it: the rename, else the best archive name, else the busiest handle's name.
+func personName(_ p: Person) -> String? {
+    if let n = p.name?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { return n }
+    return p.handles.sorted { $0.messages > $1.messages }.compactMap(\.name).first { !$0.isEmpty }
+}
+
 func runPeople(args rest: [String], root: ArchiveRoot) throws {
     var args = rest
-    let subs = ["list", "show", "match", "merge", "split", "rename", "hide", "unhide", "reset"]
+    let subs = ["list", "show", "match", "merge", "split", "rename", "hide", "unhide", "reset", "group", "ungroup", "groups"]
     let sub = args.first.flatMap { subs.contains($0) ? $0 : nil } ?? "list"
     if args.first == sub { args.removeFirst() }
     func intArgs() -> [Int64] { args.compactMap { Int64($0) } }
@@ -96,6 +102,59 @@ func runPeople(args rest: [String], root: ArchiveRoot) throws {
         try PeopleActions.reset(person: id, in: index, overrides: try writable())
         try reload()
         if let p = index.persons[id] { show(p) }
+    case "groups":
+        let groups = index.overrides.groups.sorted { $0.key < $1.key }
+        print("group chats set by hand: \(groups.count)")
+        for (h, g) in groups {
+            let hid = try reader.handleID(normalized: h)
+            let names = GroupChats.memberNames(HandGroup(handle: h, title: g.title, members: g.members)) { n in index.person(normalized: n).flatMap(personName) }
+            print("  handle \(hid.map(String.init) ?? "?")  \(h)  \(g.title.map { "\"\($0)\"" } ?? "(no title)")  \(GroupChats.membersLine(names) ?? "no members named")")
+        }
+    case "group", "ungroup":
+        guard let hid = args.first.flatMap({ Int64($0) }) else {
+            eprint("usage: people group <handle-id> [--title <text>] [--member <person id>]... [--member-name <name>]...   |   people ungroup <handle-id>"); exit(2)
+        }
+        guard let h = try reader.handleNormalized(id: hid) else { eprint("no handle \(hid)"); exit(2) }
+        let ov = try writable()
+        if sub == "ungroup" {
+            guard index.overrides.groups[h] != nil else { eprint("handle \(hid) (\(h)) is not a group chat"); exit(2) }
+            try ov.restoreGroup(h, nil)
+            try reload()
+            print("handle \(hid) (\(h)) is no longer a group chat\(index.person(normalized: h).map { "; person \($0.id)" } ?? "")")
+            return
+        }
+        // only a per-thread placeholder (its spelling carries the thread's id after "#") stands for nobody in particular
+        guard h.contains("#") else { eprint("handle \(hid) (\(h)) names one account; only a per-thread placeholder such as a deactivated account's can be a group chat"); exit(2) }
+        if let p = index.person(normalized: h), p.handles.count > 1 {
+            eprint("handle \(hid) is joined to person \(p.id) with \(p.handles.count - 1) other handle(s); split it off first (people split \(p.id) \(hid))"); exit(2)
+        }
+        var title: String?, members: [OverrideSet.GroupMember] = []
+        var i = 1
+        while i < args.count {
+            let a = args[i]
+            guard i + 1 < args.count else { eprint("\(a) needs a value"); exit(2) }
+            let v = args[i + 1]
+            switch a {
+            case "--title": title = v
+            case "--member":
+                guard let pid = Int64(v), let p = index.persons[pid] else { eprint("no person \(v) (ids from `people list --names` or the web app)"); exit(2) }
+                let anchor = p.handles.first { $0.handleID == p.id } ?? p.handles[0]
+                guard anchor.normalized != h else { eprint("a group chat cannot be its own member"); exit(2) }
+                members.append(OverrideSet.GroupMember(handle: anchor.normalized, name: personName(p) ?? anchor.raw))
+            case "--member-name":
+                let n = v.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !n.isEmpty else { eprint("--member-name needs a name"); exit(2) }
+                members.append(OverrideSet.GroupMember(handle: nil, name: n))
+            default: eprint("unknown option \(a)"); exit(2)
+            }
+            i += 2
+        }
+        let before = try ov.setGroup(h, title: title, members: members)
+        try reload()
+        let g = index.overrides.groups[h]
+        let names = g.map { GroupChats.memberNames(HandGroup(handle: h, title: $0.title, members: $0.members)) { n in index.person(normalized: n).flatMap(personName) } } ?? []
+        print("handle \(hid) (\(h)) is a group chat\(before != nil ? " (replaced)" : "")\(g?.title.map { ": \"\($0)\"" } ?? "")")
+        print("  " + (GroupChats.membersLine(names) ?? "no members named"))
     default:
         eprint("unknown people command")
         exit(2)

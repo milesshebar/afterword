@@ -251,7 +251,7 @@ function peopleView(q) {
         h('div', { class: 'top' }, h('span', { class: 'name' }, g.title), h('span', { class: 'date' }, listDate(g.lastTs))),
         h('div', { class: 'preview' }, g.preview || ''),
         h('div', { class: 'meta' }, h('span', { class: 'svc-' + g.service, style: 'display:inline-flex;align-items:center;gap:3px' }, h('span', { class: 'dot' }), SERVICE_SHORT[g.service] || g.service),
-          h('span', {}, '· ' + g.members + ' people · ' + g.messages.toLocaleString()))));
+          h('span', {}, '· ' + g.members + ' people' + (g.byHand ? ' (by hand)' : '') + ' · ' + g.messages.toLocaleString()))));
   }
   list.append(h('li', { class: 'spinner' }, 'Loading…'));
   loadPeople().then(d => { data = d; render(); }).catch(e => { list.replaceChildren(h('li', { class: 'empty' }, 'Could not load: ' + e.message)); });
@@ -274,6 +274,7 @@ function timelineView(scopeSpec, q) {
   const topEdge = h('div', { class: 'edge' }), bottomEdge = h('div', { class: 'edge' });
   const chips = h('div', { class: 'chips hidden' });
   const coverage = h('div', { class: 'coverage hidden' });
+  const groupInfo = h('div', { class: 'groupinfo hidden' });   // a hand-set group's members, or a person's group chats
   const bar = h('div', { class: 'bar' },
     h('button', { class: 'btn', html: ICON.back, onclick: () => back('#/') }),
     title,
@@ -281,7 +282,7 @@ function timelineView(scopeSpec, q) {
     h('button', { class: 'btn', html: ICON.search, title: 'Search this conversation', onclick: () => go('#/search?' + new URLSearchParams(scopeSpec.person ? { person: scopeSpec.person } : { thread: scopeSpec.thread })) }));
   const postsBtn = h('button', { class: 'btn hidden', html: ICON.posts, title: 'Posts and comments', onclick: () => go('#/posts/' + scopeSpec.person) });
   bar.insertBefore(postsBtn, bar.lastChild);
-  app.append(bar, chips, coverage, tl);
+  app.append(bar, chips, groupInfo, coverage, tl);
   let seq = 0;
 
   function syncHash() {
@@ -305,7 +306,16 @@ function timelineView(scopeSpec, q) {
           h('span', { class: 'dot' }), SERVICE_LABEL[s] + ' ' + info.services[s].toLocaleString())));
       }
     }
+    renderGroupInfo(info);
     renderCoverage(info.months);
+  }
+
+  function renderGroupInfo(info) {
+    const g = groupInfoParts(info, isGroup);
+    groupInfo.classList.toggle('hidden', !g);
+    if (!g) return;
+    if (g.line) groupInfo.replaceChildren(h('span', {}, g.line), g.note ? h('small', {}, ' · ' + g.note) : null);
+    else groupInfo.replaceChildren(h('span', {}, g.label), ...g.chats.map(c => h('button', { class: 'chip', title: c.hint, onclick: () => go('#/t/' + c.id) }, c.title)));
   }
 
   function toggleService(s, present) {
@@ -586,6 +596,26 @@ function timelineView(scopeSpec, q) {
 }
 
 // ---- posts and comments ----
+// BEGIN pure group helpers (no DOM; tested by scripts/test_web_groups.mjs)
+// A group chat set by hand (an anonymous member the owner said was a group): its members as given, and how its lines are labelled.
+// A person's page: the group chats they are in. Nothing here names who wrote a line.
+function groupMembersLine(names) {
+  if (!Array.isArray(names) || !names.length) return null;
+  return 'Members (by hand): ' + (names.length === 1 ? names[0] : names.slice(0, -1).join(', ') + ' and ' + names[names.length - 1]);
+}
+function groupInfoParts(info, isGroup) {
+  if (!info) return null;
+  if (isGroup) {
+    if (!info.byHand) return null;
+    return { line: groupMembersLine(info.members) || 'Group chat (set by hand)', note: 'lines show as Member A and Member B, not by name' };
+  }
+  const groups = Array.isArray(info.groups) ? info.groups : [];
+  if (!groups.length) return null;
+  return { label: 'Group chats:', chats: groups.map(g => ({ id: g.id, title: g.title + (g.byHand ? ' (by hand)' : ''),
+    hint: (g.messages || 0).toLocaleString() + ' messages' + (g.byHand ? ' · members set by hand' : '') })) };
+}
+// END pure group helpers
+
 // BEGIN pure post helpers (no DOM; tested by scripts/test_web_posts.mjs)
 const postEsc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // Only http and https links are made clickable; anything else (javascript:, data:, file:) stays plain text.

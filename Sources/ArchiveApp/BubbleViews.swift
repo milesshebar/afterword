@@ -103,7 +103,7 @@ struct MessageBubbleRow: View {
                     .padding(.top, 6).padding(.bottom, 2)
             }
             if showSender {
-                Text(app.senderName(normalized: row.senderNormalized, archiveName: row.senderArchiveName))
+                Text(app.senderName(of: row))
                     .font(.caption).foregroundStyle(.secondary)
                     .padding(.leading, 12)
             }

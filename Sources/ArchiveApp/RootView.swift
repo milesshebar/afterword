@@ -82,6 +82,7 @@ struct ThreadHeader: View {
             VStack(alignment: .leading, spacing: 0) {
                 Text(app.selectionTitle).font(.headline).lineLimit(1)
                 if !app.selectionTotalsLine.isEmpty { Text(app.selectionTotalsLine).font(.caption).foregroundStyle(.secondary) }
+                if let line = app.selectionByHandLine { Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
             }
             Spacer()
         }
@@ -153,6 +154,13 @@ struct DetailView: View {
             if let t = app.thread {
                 if let p = app.selectedPerson { PersonHeader(person: p); Divider() }
                 else if isSnapshot { ThreadHeader(model: t); Divider() }
+                else if let line = app.selectionByHandLine {
+                    // a group chat set by hand: who the user said was in it (the live window's toolbar has the title)
+                    Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.vertical, 5)
+                    Divider()
+                }
                 if app.showPosts && app.selectedPerson != nil { PersonPostsView() }
                 else { ThreadView(model: t).id(ObjectIdentifier(t)) }
             } else {

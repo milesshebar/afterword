@@ -192,6 +192,9 @@ public final class ArchiveWriter {
     /// then writes into that thread and adds the new participants as members, instead of opening a second thread and storing every
     /// message twice.
     public var groupExternalService: String?
+    /// When true, the thread `add` resolves from participants is a group even with one other participant: the source said so (a Meta
+    /// export lists several people who all show as one anonymous name). Keyed and looked up like any group (`groupKeySuffix`).
+    public var forceGroup = false
     /// When set, `add` writes into this existing thread and does not resolve participants (the 2011 Facebook export's
     /// importer uses it to put a missing first message into the thread the archive already holds for that conversation).
     public var threadOverride: Int64?
@@ -224,8 +227,9 @@ public final class ArchiveWriter {
     public private(set) var lastHeldLacksFiles = false
 
     private func threadID(for handles: [(id: Int64, normalized: String)]) throws -> Int64 {
+        let group = handles.count > 1 || forceGroup
         var key = ThreadKey.key(for: handles.map { $0.normalized })
-        if let suffix = groupKeySuffix, handles.count > 1 { key += "|" + suffix }
+        if let suffix = groupKeySuffix, group { key += "|" + suffix }
         if let t = threadCache[key] { return t }
         selThread.bind(1, key)
         if try selThread.step() {
@@ -233,8 +237,10 @@ public final class ArchiveWriter {
         }
         selThread.reset()
         if let suffix = groupKeySuffix, let service = groupExternalService {
-            let byExt = try db.prepare("SELECT id FROM thread WHERE external_id = ? AND service = ? AND is_group = ? ORDER BY id LIMIT 1")
-            byExt.bind(1, suffix).bind(2, service).bind(3, handles.count > 1)
+            // The folder id names one chat, whatever kind an earlier import stored it as (a group whose members all went anonymous used
+            // to look like a one-to-one chat): any thread of this service with that id is it, one of the same kind first.
+            let byExt = try db.prepare("SELECT id FROM thread WHERE external_id = ? AND service = ? ORDER BY (is_group = ?) DESC, id LIMIT 1")
+            byExt.bind(1, suffix).bind(2, service).bind(3, group)
             defer { byExt.reset() }
             if try byExt.step() {
                 let t = byExt.int(0)
@@ -243,7 +249,7 @@ public final class ArchiveWriter {
                 return t
             }
         }
-        insThread.bind(1, key).bind(2, handles.count > 1)
+        insThread.bind(1, key).bind(2, group)
         try insThread.run()
         let t = db.lastInsertRowID
         for h in handles { insMember.bind(1, t).bind(2, h.id); try insMember.run() }

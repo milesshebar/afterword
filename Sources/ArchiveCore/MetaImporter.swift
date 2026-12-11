@@ -50,6 +50,8 @@ public struct MetaImportStats: Codable, Equatable, Sendable {
     public var emptySkipped = 0             // blocks with no text, media, link or call detail (removed content)
     public var badDate = 0
     public var unattributed = 0             // messages from a label-less sender that could not be named
+    public var noNameLines = 0              // group lines with no sender name, kept under the thread's "No name" placeholder
+    public var groupsByExport = 0           // threads stored as groups because the export marks them as one, not by their names
     public var firstTsMs: Int64?, lastTsMs: Int64?
     public var inversions = 0               // chronological order violations after reversing the pages (sanity)
     public var seconds = 0.0
@@ -268,6 +270,71 @@ public enum MetaImporter {
         return (others, titleIsList)
     }
 
+    // MARK: is it a group?
+
+    /// What a thread folder's pages say about the chat being a group, beyond the names in it (which can all be one anonymous name).
+    public struct GroupSignals: Sendable, Equatable {
+        /// Entries of the "Participants:" line other than the owner, repeats counted ("Facebook user" twice is two people).
+        public var participantsBesidesMe = 0
+        /// The export prints "Group Invite Link: ..." (Facebook does for group chats).
+        public var inviteLink = false
+        /// System lines about the group's membership or name: joined, left, added, removed, named the group.
+        public var membershipLines = 0
+        public var title = ""
+        public init() {}
+    }
+
+    /// A Marketplace conversation is titled "<person> · <listing>": Facebook marks it like a group (an invite link, "named the
+    /// group"), but it is a chat with one person.
+    static func isMarketplace(title: String) -> Bool { title.contains(" \u{00B7} ") }
+
+    /// A group by the export's own say: two or more participants besides the owner, or (not for a Marketplace conversation) a group
+    /// invite link or a line about the group's membership or name.
+    public static func exportMarksGroup(_ g: GroupSignals) -> Bool {
+        if g.participantsBesidesMe >= 2 { return true }
+        if isMarketplace(title: g.title) { return false }
+        return g.inviteLink || g.membershipLines > 0
+    }
+
+    static let membershipPhrases = ["left the group", "named the group", "joined the group", "created the group", "changed the group",
+                                    "to the group", "from the group", "added participants", "added a participant", "removed a participant"]
+    static func isMembershipLine(_ note: String?) -> Bool {
+        guard let n = note?.lowercased() else { return false }
+        return membershipPhrases.contains { n.contains($0) }
+    }
+
+    /// A title Facebook made up from anonymous names ("Facebook user and Facebook user"): not the group's name.
+    static func isPlaceholderTitle(_ title: String) -> Bool {
+        let parts = title.replacingOccurrences(of: " and ", with: ", ").components(separatedBy: ", ")
+            .map { ServiceHandle.foldName($0) }.filter { !$0.isEmpty }
+        return !parts.isEmpty && parts.allSatisfy { MetaPlaceholder.folds.contains($0) }
+    }
+
+    /// The signals in a folder's parsed pages (`meFold`: the owner's folded name).
+    static func groupSignals(pages: [MetaFile], title: String, meFold: String, service: MetaService) -> GroupSignals {
+        var g = GroupSignals()
+        g.title = title
+        for page in pages {
+            for b in page.blocks {
+                if let l = b.labelOnly {
+                    if l.hasPrefix("Group Invite Link") { g.inviteLink = true }
+                    if let list = participantList(l) {
+                        g.participantsBesidesMe = max(g.participantsBesidesMe, list.filter { ServiceHandle.foldName($0) != meFold }.count)
+                    }
+                }
+                guard !b.timeText.isEmpty else { continue }
+                var p = Pending(tsMs: 0, senderFold: nil, isMe: false, body: nil, kind: nil, note: nil, media: [], reactions: [])
+                let isMe = b.sender.map { ServiceHandle.foldName($0) == meFold } ?? false
+                classify(b, senderLabel: b.sender, isMe: isMe, into: &p)
+                if p.kind == "system", isMembershipLine(p.note) { g.membershipLines += 1 }
+            }
+        }
+        if title.hasPrefix("Participants:"), let list = participantList(title) {
+            g.participantsBesidesMe = max(g.participantsBesidesMe, list.filter { ServiceHandle.foldName($0) != meFold }.count)
+        }
+        return g
+    }
+
     static func importFolder(_ f: ThreadFolder, hash: String, bytes: Int64, ctx: Context, db: Database, stats: inout MetaImportStats) throws {
         let service = ctx.service
         let ins = try db.prepare("INSERT INTO source(kind, path, sha256, bytes, imported_at, stats_json) VALUES (?,?,?,?,?,NULL)")
@@ -315,6 +382,11 @@ public enum MetaImporter {
         let spoken = Set(labelOrder)
         let silent = others.filter { !spoken.contains($0.fold) }
         let unlabelled: (fold: String, name: String)? = silent.count == 1 ? silent[0] : nil
+        // A group by its names, or by the export's say: several people can all show as one anonymous "Facebook user", and the chat
+        // still is a group (stored as one, so it never passes for a one-to-one chat with one person).
+        let signals = groupSignals(pages: pages.map(\.file), title: title, meFold: ctx.meFold, service: service)
+        let isGroup = others.count > 1 || exportMarksGroup(signals)
+        if isGroup && others.count <= 1 { stats.groupsByExport += 1 }
 
         // Chronological messages: pages run newest -> oldest and each page newest -> oldest, so reverse both.
         var pending: [Pending] = []
@@ -352,7 +424,13 @@ public enum MetaImporter {
         let writer = try ArchiveWriter(db: db, sourceID: sid, sourceKind: service.sourceKind)
         writer.groupKeySuffix = ext
         writer.groupExternalService = service.rawValue
-        let participantHandles = others.map { person($0.name) }
+        writer.forceGroup = isGroup
+        var participantHandles = others.map { person($0.name) }
+        // A group's lines with no sender name are another member than the labelled anonymous one: they keep a placeholder of their own
+        // ("No name", scoped to the thread) instead of no sender. System lines stay without one. A one-to-one chat's stay unattributed.
+        let noName = service.handle(name: MetaPlaceholder.noNameLabel, unique: ext)
+        let usesNoName = isGroup && unlabelled == nil && pending.contains { !$0.isMe && $0.senderFold.flatMap { labels[$0] } == nil && $0.kind != "system" }
+        if usesNoName { participantHandles.append(noName) }
         var threadID: Int64?
         var inserted = 0, duplicates = 0
         for p in pending {
@@ -362,6 +440,7 @@ public enum MetaImporter {
             if !p.isMe {
                 if let k = p.senderFold, let name = labels[k] { rec.senderHandle = person(name) }
                 else if let u = unlabelled { rec.senderHandle = person(u.name) }
+                else if usesNoName, p.kind != "system" { rec.senderHandle = noName; stats.noNameLines += 1 }
                 else { stats.unattributed += 1 }
             }
             rec.kind = p.kind; rec.note = p.note
@@ -393,20 +472,23 @@ public enum MetaImporter {
         for o in others {
             try writer.noteName(service: person(o.name), name: o.name, origin: service.nameOrigin, priority: ContactPriority.androidXML)
         }
+        if usesNoName { try writer.noteName(service: noName, name: MetaPlaceholder.noNameLabel, origin: service.nameOrigin, priority: ContactPriority.androidXML) }
 
         // Thread flags: where it came from, hidden-by-default for filtered threads and requests, a custom group name.
         if let tid = threadID {
             let sel = try db.prepare("SELECT origin, hidden, title, is_group FROM thread WHERE id = ?")
             sel.bind(1, tid)
             _ = try sel.step()
-            let oldOrigin = sel.string(0), oldTitle = sel.string(2), isGroup = sel.int(3) != 0
+            let oldOrigin = sel.string(0), oldTitle = sel.string(2), wasGroup = sel.int(3) != 0
             sel.reset()
             let better = originRank(f.category.origin) < originRank(oldOrigin)
             let origin = better ? f.category.origin : (oldOrigin ?? f.category.origin)
             let hidden = categories.first(where: { $0.origin == origin })?.hidden ?? false
-            let newTitle = (oldTitle == nil && isGroup && !title.isEmpty && !titleIsList) ? title : oldTitle
-            let up = try db.prepare("UPDATE thread SET service = ?, origin = ?, hidden = ?, external_id = COALESCE(external_id, ?), title = ? WHERE id = ?")
-            up.bind(1, service.rawValue).bind(2, origin).bind(3, hidden).bind(4, ext).bind(5, newTitle).bind(6, tid)
+            // an earlier import may have stored a group whose members all showed as one anonymous name as a one-to-one chat
+            let group = wasGroup || isGroup
+            let newTitle = (oldTitle == nil && group && !title.isEmpty && !titleIsList && !isPlaceholderTitle(title)) ? title : oldTitle
+            let up = try db.prepare("UPDATE thread SET service = ?, origin = ?, hidden = ?, external_id = COALESCE(external_id, ?), title = ?, is_group = ? WHERE id = ?")
+            up.bind(1, service.rawValue).bind(2, origin).bind(3, hidden).bind(4, ext).bind(5, newTitle).bind(6, group).bind(7, tid)
             try up.run()
         }
 

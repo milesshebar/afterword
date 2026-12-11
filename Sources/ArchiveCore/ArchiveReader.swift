@@ -29,6 +29,9 @@ public struct ConversationSummary: Sendable, Identifiable, Hashable {
     public var origin: String?
     /// Filtered threads and message requests: off by default in the list.
     public var hidden = false
+    /// A group chat the user set by hand (an anonymous member handle marked in people.sqlite): its handle, title and members.
+    /// Set by `GroupChats.apply`, which also makes `isGroup` true.
+    public var handGroup: HandGroup? = nil
     public var services: [ServiceKey] { serviceCounts.filter { $0.value > 0 }.keys.sorted() }
 }
 
@@ -517,6 +520,25 @@ public final class ArchiveReader: @unchecked Sendable {
     }
 
     /// Timestamps of the first and last canonical message of a thread.
+    /// A handle's normalized spelling by row id, and back (nil when there is none).
+    public func handleNormalized(id: Int64) throws -> String? {
+        try locked {
+            let st = try stmt("SELECT normalized FROM handle WHERE id = ?")
+            st.bind(1, id)
+            defer { st.reset() }
+            return try st.step() ? st.string(0) : nil
+        }
+    }
+
+    public func handleID(normalized: String) throws -> Int64? {
+        try locked {
+            let st = try stmt("SELECT id FROM handle WHERE normalized = ?")
+            st.bind(1, normalized)
+            defer { st.reset() }
+            return try st.step() ? st.int(0) : nil
+        }
+    }
+
     public func messageRange(thread: Int64) throws -> (first: Int64, last: Int64)? {
         try locked {
             let st = try stmt("SELECT min(ts_ms), max(ts_ms) FROM message WHERE thread_id = ? AND canonical_id IS NULL")

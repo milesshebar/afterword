@@ -116,6 +116,14 @@ commands:
                                         store names from the Mac's Contacts (default ~/Library/Application Support/AddressBook/Sources;
                                         each store is copied with its WAL and only the copy is read) for handles already in the archive,
                                         matched by E.164 phone and lowercased email; replaces any earlier macos-contacts names (refresh)
+  meta-groups (--dry-run | --apply) [--list] [--me <name>] <export root>...
+                                        bring Messenger / Instagram threads up to the importer's group rule, from the exports they came from
+                                        (folder ids are stable across exports; give the newest first: its titles win): a thread the export marks
+                                        as a group (2+ participants besides you, a group invite link, membership or group-name lines; never a
+                                        Marketplace conversation) becomes a group, untitled ones take the export's title (never "Facebook user
+                                        and Facebook user"); a group's lines with no sender name go to its "No name" placeholder; a second copy of
+                                        one folder id is folded into the first (rows a copy shares with it linked as duplicates). Prints counts
+                                        (--list: every thread) and the handles that leave the people list; --apply writes it in one transaction
   ig-usernames [--dry-run] <export root>
                                         (re)compute the real Instagram usernames for the Instagram handles already in the archive, from
                                         the export's follower/following lists and story links; no messages are re-imported and handle
@@ -132,6 +140,12 @@ commands:
   people match                          re-run the automatic matching (an import does this too); manual corrections are untouched
   people merge <id> <id>...             make people one          people split <id> <handle-id>...   take handles out as a new person
   people rename <id> <name...>          name a person (no name clears it)      people hide <id> | unhide <id> | reset <id>
+  people group <handle-id> [--title <text>] [--member <person id>]... [--member-name <name>]...
+                                        mark an anonymous per-thread handle (a deactivated account's "Facebook user", whose lines can be
+                                        several people) as a group chat: it is never a person again, its threads show as groups titled
+                                        --title (else the export's title, else the members), with the members as given; the lines stay
+                                        unattributed (shown as Member A / Member B). Run again to replace; people ungroup <handle-id> undoes
+  people groups                         the group chats set by hand, with their members
                                         ids come from `people list --names`; corrections live in people.sqlite in the archive root
   serve [--port 8097] [--allow-host <name> --allow-login <login>]
                                         the review site: a mobile-first page on 127.0.0.1 for merging people across Messenger/Instagram and
@@ -320,6 +334,7 @@ do {
                       pages \(s.files)   message blocks \(s.blocks)   new rows \(s.inserted) (by origin \(s.messagesByOrigin.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")))   duplicates (linked, kept) \(s.duplicates)
                       system \(s.system)   calls \(s.calls)   unsent \(s.unsent)   reactions \(s.reactions)   emoji-only \(s.emojiOnly)   repeated across pages \(s.repeatedAcrossFiles)
                       skipped     empty \(s.emptySkipped)   bad date \(s.badDate)   unattributed sender \(s.unattributed)   order inversions \(s.inversions)
+                      groups by the export's say (every other member one anonymous name) \(s.groupsByExport)   no-name lines under "No name" \(s.noNameLines)
                       attachments \(s.attachments)   missing \(s.mediaMissing)   payload \(fmtBytes(Int64(s.mediaBytes)))   newly stored \(s.mediaNewFiles) files / \(fmtBytes(Int64(s.mediaNewBytes)))
                       dates       \(day(s.firstTsMs)) -> \(day(s.lastTsMs))   hidden-by-default threads \(s.hiddenThreads)
                     """)
@@ -467,6 +482,9 @@ do {
         // Fold the WAL back into the main file so a large import never leaves gigabytes of log behind.
         try? db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
         exit(failed ? 1 : 0)
+
+    case "meta-groups":
+        try runMetaGroups(args: args, root: root)
 
     case "ig-usernames":
         let dry = args.contains("--dry-run")

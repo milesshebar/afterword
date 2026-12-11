@@ -28,6 +28,8 @@ a { color: var(--accent); }
 .search-row input:focus { box-shadow: 0 0 0 2px var(--accent); }
 .chips { display: flex; gap: 6px; overflow-x: auto; padding: 8px 10px; scrollbar-width: none; flex: none; background: var(--bg); border-bottom: 1px solid var(--line); }
 .chips::-webkit-scrollbar { display: none; }
+.groupinfo { flex: none; display: flex; align-items: center; gap: 6px; overflow-x: auto; padding: 6px 10px; font-size: 13px; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--line); scrollbar-width: none; white-space: nowrap; }
+.groupinfo::-webkit-scrollbar { display: none; }
 .chip { flex: none; height: 28px; padding: 0 11px; border-radius: 14px; background: var(--bubble); font-size: 13px; display: inline-flex; align-items: center; gap: 6px; color: var(--muted); border: 1px solid transparent; white-space: nowrap; }
 .chip.on { color: var(--fg); background: color-mix(in srgb, var(--svc, var(--accent)) 16%, transparent); border-color: color-mix(in srgb, var(--svc, var(--accent)) 60%, transparent); }
 .chip .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--svc, var(--accent)); }

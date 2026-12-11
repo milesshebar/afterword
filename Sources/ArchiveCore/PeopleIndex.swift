@@ -68,8 +68,11 @@ public struct PeopleIndex: Sendable {
     public func person(normalized n: String) -> Person? { persons.values.first { $0.handles.contains { $0.normalized == n } } }
 
     /// Applies `overrides` to `auto` groups over `handles`.
-    static func build(handles: [MatchHandle], threadsByHandle: [Int64: [Int64]], raws: [Int64: String], auto: [MatchGroup],
+    static func build(handles all: [MatchHandle], threadsByHandle: [Int64: [Int64]], raws: [Int64: String], auto: [MatchGroup],
                       ambiguous: [AmbiguousName], overrides: OverrideSet, source: Source) -> PeopleIndex {
+        // A handle the user marked as a group chat (people.sqlite `group_chat`) is never a person: it is not listed, matched, merged
+        // or offered for review, and its thread shows as a group (`GroupChats.apply`).
+        let handles = overrides.groups.isEmpty ? all : all.filter { overrides.groups[$0.normalized] == nil }
         let byID = Dictionary(handles.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         let idOf = Dictionary(handles.map { ($0.normalized, $0.id) }, uniquingKeysWith: { a, _ in a })
         var parent: [Int64: Int64] = [:]

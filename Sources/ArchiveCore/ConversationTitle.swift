@@ -18,7 +18,12 @@ public enum ConversationTitle {
 
 extension ConversationSummary {
     /// This conversation's title under `ConversationTitle.make`, with `memberName` naming each member.
+    /// A hand-set group (`handGroup`) with no stored title takes the title given by hand, else its by-hand members' names.
     public func title(memberName: (ThreadMember) -> String) -> String {
-        ConversationTitle.make(stored: storedTitle, memberNames: members.map(memberName))
+        if let g = handGroup, (storedTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").isEmpty || storedTitle == "null" {
+            let names = g.members.map(\.name).filter { !$0.isEmpty }
+            if g.title != nil || !names.isEmpty { return ConversationTitle.make(stored: g.title, memberNames: names) }
+        }
+        return ConversationTitle.make(stored: storedTitle, memberNames: members.map(memberName))
     }
 }
