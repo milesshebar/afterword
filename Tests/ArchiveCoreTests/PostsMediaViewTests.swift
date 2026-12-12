@@ -88,6 +88,65 @@ import Foundation
         }
     }
 
+    /// A post that is one photo, brought by two exports (an old export's original linked to PhotoPrism at ordinal 0, a later export's
+    /// re-encoded copy at ordinal 1), shows the photo once, the PhotoPrism original first, in the person page, search, a comment on it
+    /// and the web; its rows are not touched. A post of several photos, or a one-item post whose rows are not one kind, shows them all.
+    @Test func aOneItemPostFromTwoExportsShowsItsPhotoOncePreferringPhotoPrism() throws {
+        let s = try seeded(); defer { s.cleanup() }
+        let db = s.t.db
+        try db.exec("UPDATE post SET kind = 'album-photo' WHERE body = 'two'")
+        // without a link: two stored copies of one photo show as the first
+        var items = try ArchiveReader(root: s.t.root).posts(filter: PostsFilter(), limit: 100)
+        #expect(items.first { $0.body == "two" }?.media.map(\.sha256) == [s.storeSHA])
+        // the 2011 shape: the original linked to PhotoPrism at 0, the later copy at 1
+        try db.exec("DELETE FROM post_media WHERE post_id = \(s.posts[1]) AND ordinal = 0")
+        try db.exec("INSERT INTO post_media(post_id, ordinal, photoprism_uid, filename, mime, bytes) VALUES (\(s.posts[1]), 0, 'pqx2orig', 'orig.jpg', 'image/jpeg', 500)")
+        try db.exec("UPDATE post SET kind = 'video' WHERE body = 'three'")
+        try db.exec("""
+            INSERT INTO post_media(post_id, ordinal, sha256, mime) VALUES (\(s.posts[2]), 0, '\(s.storeSHA)', 'image/jpeg');
+            INSERT INTO post_media(post_id, ordinal, photoprism_uid, filename, mime) VALUES (\(s.posts[2]), 1, 'pqx3clip', 'clip.mp4', 'video/mp4')
+            """)
+        var mine = PostFixtures.comment("x1", parent: nil, author: nil, ts: 1_400_000_300_000, body: "nice one", precision: "second", dkey: "m|x1", on: "Ann Example")
+        mine["by_me"] = true
+        _ = try PostsImporter.importRecords(at: PostFixtures.write(PostFixtures.head("fb-m2"), [mine], in: s.t.dir, name: "m2.jsonl"), into: db)
+        try db.exec("UPDATE post_comment SET post_id = \(s.posts[1]) WHERE body = 'nice one'")
+        let r = try ArchiveReader(root: s.t.root)
+        items = try r.posts(filter: PostsFilter(), limit: 100)
+        let two = try #require(items.first { $0.body == "two" })
+        #expect(two.media.count == 1 && two.media[0].photoprismUID == "pqx2orig" && two.media[0].ordinal == 0 && two.media[0].attachment == nil)
+        #expect(items.first { $0.body == "nice one" }?.media.map(\.photoprismUID) == ["pqx2orig"])
+        #expect(items.first { $0.body == "three" }?.media.map(\.kind) == ["image", "video"])     // not one kind: both
+        #expect(items.first { $0.body == "one" }?.media.map(\.photoprismUID) == ["pqx1live"])
+        #expect(try r.searchPosts("two").first?.media.map(\.photoprismUID) == ["pqx2orig"])
+        #expect(try db.scalarInt("SELECT count(*) FROM post_media WHERE post_id = \(s.posts[1])") == 2)    // the rows stay
+        #expect(try r.postMediaFile(sha256: s.copySHA)?.mediaPath == s.copyPath)                      // and the copy is still served
+        // a post of several photos keeps them all
+        try db.exec("UPDATE post SET kind = 'wall-post' WHERE body = 'two'")
+        #expect(try r.posts(filter: PostsFilter(), limit: 100).first { $0.body == "two" }?.media.map(\.ordinal) == [0, 1])
+        // the web shows what the reader does
+        try db.exec("UPDATE post SET kind = 'album-photo' WHERE body = 'two'")
+        let site = WebSite(service: try WebService(root: s.t.root, environment: [:]), gate: WebSite.Gate(), webRoot: s.t.dir, cacheRoot: s.t.dir.appendingPathComponent("cache"))
+        let res = site.handle(HTTPRequest(method: "GET", path: "/api/posts/search", query: ["q": "two"],
+                                          headers: ["Host": "127.0.0.1", "X-Requested-With": WebSite.requestedWith], peer: "127.0.0.1"))
+        let hits = try JSONSerialization.jsonObject(with: res.body) as? [[String: Any]]
+        #expect((hits?.first?["media"] as? [[String: Any]])?.compactMap { $0["photoprismUID"] as? String } == ["pqx2orig"])
+        #expect((hits?.first?["media"] as? [[String: Any]])?.count == 1)
+    }
+
+    @Test func oneCopyKeepsTheLinkOfAOneItemPostOfOneKind() {
+        func m(_ o: Int, uid: String? = nil, mime: String) -> PostMedia {
+            PostMedia(postID: 7, ordinal: o, sha256: uid == nil ? String(repeating: "\(o)", count: 64) : nil, mediaPath: uid == nil ? "media/x/\(o).jpg" : nil,
+                      photoprismUID: uid, filename: nil, mime: mime, bytes: nil)
+        }
+        let pair = [m(0, mime: "video/mp4"), m(1, uid: "pq1", mime: "video/x-flv")]
+        #expect(ArchiveReader.oneCopy(pair, postKind: "video").map(\.ordinal) == [1])
+        #expect(ArchiveReader.oneCopy(pair, postKind: "album-photo").map(\.ordinal) == [1])
+        #expect(ArchiveReader.oneCopy(pair, postKind: "post").map(\.ordinal) == [0, 1])
+        #expect(ArchiveReader.oneCopy([m(0, mime: "image/jpeg"), m(1, mime: "image/jpeg")], postKind: "photo").map(\.ordinal) == [0])
+        #expect(ArchiveReader.oneCopy([m(0, mime: "image/jpeg"), m(1, mime: "video/mp4")], postKind: "photo").map(\.ordinal) == [0, 1])
+        #expect(ArchiveReader.oneCopy([m(0, mime: "image/jpeg")], postKind: "photo").map(\.ordinal) == [0])
+    }
+
     @Test func thePhotoPrismAddressMustBeAPlainWebAddress() {
         #expect(PhotoPrismLink.base("https://photos.example/")?.absoluteString == "https://photos.example")
         #expect(PhotoPrismLink.base(" http://10.0.0.5:2342 ")?.absoluteString == "http://10.0.0.5:2342")

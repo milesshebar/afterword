@@ -179,27 +179,40 @@ extension ArchiveReader {
         }
     }
 
-    /// Fills each post's `media` from `post_media` (in ordinal order), and each comment's with those of the post it is on (when the
-    /// export names it). Call with the lock held.
+    /// Post kinds that are one photo or video.
+    static let oneItemKinds: Set<String> = ["photo", "album-photo", "tagged-photo", "profile-photo", "video"]
+
+    /// A post that is one photo or video can list it more than once, when two exports each brought it: an old export's original,
+    /// linked to PhotoPrism, and a later export's re-encoded copy. Such a post shows its item once: the PhotoPrism link (the original)
+    /// before a stored copy, else the first. Only rows of one kind (all images, or all videos) count as copies; the rows stay as they are.
+    static func oneCopy(_ media: [PostMedia], postKind: String) -> [PostMedia] {
+        guard media.count > 1, oneItemKinds.contains(postKind), Set(media.map(\.kind)).count == 1 else { return media }
+        return [media.first { $0.photoprismUID != nil } ?? media[0]]
+    }
+
+    /// Fills each post's `media` from `post_media` (in ordinal order; a one-item post's copies shown once, see `oneCopy`), and each
+    /// comment's with those of the post it is on (when the export names it). Call with the lock held.
     func attachPostMedia(_ items: inout [PostItem]) throws {
         func post(_ it: PostItem) -> Int64? { it.isComment ? it.postID : it.rowID }
         let posts = items.indices.filter { post(items[$0]) != nil }
         guard !posts.isEmpty, try db.tableExists("post_media") else { return }
-        var byPost: [Int64: [PostMedia]] = [:]
+        var byPost: [Int64: [PostMedia]] = [:], kinds: [Int64: String] = [:]
         let ids = Array(Set(posts.compactMap { post(items[$0]) })).sorted()
         for start in stride(from: 0, to: ids.count, by: 500) {
             let chunk = ids[start..<min(start + 500, ids.count)].map(String.init).joined(separator: ",")
             let st = try db.prepare("""
-                SELECT pm.post_id, pm.ordinal, pm.sha256, m.path, pm.photoprism_uid, pm.filename, coalesce(pm.mime, m.mime), coalesce(pm.bytes, m.bytes)
-                FROM post_media pm LEFT JOIN media m ON m.sha256 = pm.sha256
+                SELECT pm.post_id, pm.ordinal, pm.sha256, m.path, pm.photoprism_uid, pm.filename, coalesce(pm.mime, m.mime), coalesce(pm.bytes, m.bytes), p.kind
+                FROM post_media pm LEFT JOIN media m ON m.sha256 = pm.sha256 LEFT JOIN post p ON p.id = pm.post_id
                 WHERE pm.post_id IN (\(chunk)) ORDER BY pm.post_id, pm.ordinal
                 """)
             while try st.step() {
                 let m = PostMedia(postID: st.int(0), ordinal: Int(st.int(1)), sha256: st.string(2), mediaPath: st.string(3), photoprismUID: st.string(4),
                                   filename: st.string(5), mime: st.string(6), bytes: st.optInt(7))
                 byPost[m.postID, default: []].append(m)
+                kinds[m.postID] = st.string(8)
             }
         }
+        for (id, media) in byPost { byPost[id] = Self.oneCopy(media, postKind: kinds[id] ?? "") }
         for i in posts { items[i].media = post(items[i]).flatMap { byPost[$0] } ?? [] }
     }
 
