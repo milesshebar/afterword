@@ -26,6 +26,49 @@ public struct PostItem: Codable, Sendable, Hashable, Identifiable {
     public var onMe: Bool                    // a comment on the owner's own post
     public var externalID: String?
     public var snippet: String?              // search only: the match with U+0001 / U+0002 around the words
+    public var media: [PostMedia] = []       // a post's photos and videos in their order; a comment's: those of the post it is on
+}
+
+/// A post's photo or video (a `post_media` row): a file in the archive's media store (its sha256 and root-relative path) or a link to
+/// the PhotoPrism photo with the same bytes (its uid; the file is not in the archive). `link` is that photo's PhotoPrism page, set by a
+/// view that knows PhotoPrism's address (`PhotoPrismLink`); the reader leaves it nil.
+public struct PostMedia: Codable, Sendable, Hashable, Identifiable {
+    public var id: String { "\(postID):\(ordinal)" }
+    public var postID: Int64
+    public var ordinal: Int
+    public var sha256: String?
+    public var mediaPath: String?            // root-relative media/<xx>/<sha256>.<ext>; nil for a PhotoPrism link
+    public var photoprismUID: String?
+    public var filename: String?
+    public var mime: String?
+    public var bytes: Int64?
+    public var kind: String                  // image | video | file, from the type (or the file name's extension)
+    public var link: String?
+
+    public init(postID: Int64, ordinal: Int, sha256: String?, mediaPath: String?, photoprismUID: String?, filename: String?, mime: String?, bytes: Int64?) {
+        self.postID = postID; self.ordinal = ordinal; self.sha256 = sha256; self.mediaPath = mediaPath; self.photoprismUID = photoprismUID
+        self.filename = filename; self.mime = mime; self.bytes = bytes
+        kind = Self.kind(mime: mime, name: filename ?? mediaPath)
+    }
+
+    static func kind(mime: String?, name: String?) -> String {
+        let m = (mime ?? "").lowercased()
+        if m.hasPrefix("image/") { return "image" }
+        if m.hasPrefix("video/") { return "video" }
+        if !m.isEmpty { return "file" }
+        switch ((name ?? "") as NSString).pathExtension.lowercased() {
+        case "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "bmp", "tif", "tiff": return "image"
+        case "mp4", "mov", "m4v", "webm", "flv", "avi", "3gp": return "video"
+        default: return "file"
+        }
+    }
+
+    /// The stored file as an attachment (for thumbnails and Quick Look), nil for a PhotoPrism link.
+    public var attachment: AttachmentInfo? {
+        guard let sha256, let mediaPath, !mediaPath.isEmpty else { return nil }
+        let m = mime ?? (kind == "image" ? "image/jpeg" : kind == "video" ? "video/mp4" : nil)
+        return AttachmentInfo(id: postID * 100 + Int64(ordinal), mime: m, filename: filename, mediaPath: mediaPath, bytes: bytes ?? 0, sha256: sha256)
+    }
 }
 
 /// One line of a list: a post or comment, or consecutive album photos of one album and one day folded into one line that expands
@@ -130,7 +173,64 @@ extension ArchiveReader {
                 while try st.step() { out.append(postItem(st)) }
             }
             out.sort(by: Self.newestFirst)
-            return Array(out.prefix(n))
+            var page = Array(out.prefix(n))
+            try attachPostMedia(&page)
+            return page
+        }
+    }
+
+    /// Fills each post's `media` from `post_media` (in ordinal order), and each comment's with those of the post it is on (when the
+    /// export names it). Call with the lock held.
+    func attachPostMedia(_ items: inout [PostItem]) throws {
+        func post(_ it: PostItem) -> Int64? { it.isComment ? it.postID : it.rowID }
+        let posts = items.indices.filter { post(items[$0]) != nil }
+        guard !posts.isEmpty, try db.tableExists("post_media") else { return }
+        var byPost: [Int64: [PostMedia]] = [:]
+        let ids = Array(Set(posts.compactMap { post(items[$0]) })).sorted()
+        for start in stride(from: 0, to: ids.count, by: 500) {
+            let chunk = ids[start..<min(start + 500, ids.count)].map(String.init).joined(separator: ",")
+            let st = try db.prepare("""
+                SELECT pm.post_id, pm.ordinal, pm.sha256, m.path, pm.photoprism_uid, pm.filename, coalesce(pm.mime, m.mime), coalesce(pm.bytes, m.bytes)
+                FROM post_media pm LEFT JOIN media m ON m.sha256 = pm.sha256
+                WHERE pm.post_id IN (\(chunk)) ORDER BY pm.post_id, pm.ordinal
+                """)
+            while try st.step() {
+                let m = PostMedia(postID: st.int(0), ordinal: Int(st.int(1)), sha256: st.string(2), mediaPath: st.string(3), photoprismUID: st.string(4),
+                                  filename: st.string(5), mime: st.string(6), bytes: st.optInt(7))
+                byPost[m.postID, default: []].append(m)
+            }
+        }
+        for i in posts { items[i].media = post(items[i]).flatMap { byPost[$0] } ?? [] }
+    }
+
+    /// The stored file of a post's photo or video by its content hash (for `/media` and `/thumb`), nil when no post uses it.
+    public func postMediaFile(sha256: String) throws -> AttachmentInfo? {
+        try locked {
+            guard try db.tableExists("post_media") else { return nil }
+            let st = try db.prepare("""
+                SELECT pm.post_id, coalesce(pm.mime, m.mime), pm.filename, m.path, m.bytes FROM post_media pm JOIN media m ON m.sha256 = pm.sha256
+                WHERE pm.sha256 = ? ORDER BY pm.post_id, pm.ordinal LIMIT 1
+                """)
+            st.bind(1, sha256)
+            guard try st.step() else { return nil }
+            return AttachmentInfo(id: st.int(0), mime: st.string(1), filename: st.string(2), mediaPath: st.string(3) ?? "", bytes: st.int(4), sha256: sha256)
+        }
+    }
+
+    /// Handles (an author, a timeline's owner or a commenter) by how many post photos and videos their posts and comments show, most
+    /// first, for the app's self-check (which opens the first that is a person); empty when no post has any.
+    public func handlesByPostMedia(limit: Int = 100) throws -> [Int64] {
+        try locked {
+            guard try db.tableExists("post_media"), try db.tableExists("post"), try db.tableExists("post_comment") else { return [] }
+            let st = try db.prepare("""
+                SELECT h, count(*) AS n FROM (SELECT p.author_handle_id AS h FROM post_media pm JOIN post p ON p.id = pm.post_id
+                                              UNION ALL SELECT p.target_handle_id FROM post_media pm JOIN post p ON p.id = pm.post_id
+                                              UNION ALL SELECT c.author_handle_id FROM post_media pm JOIN post_comment c ON c.post_id = pm.post_id)
+                WHERE h IS NOT NULL GROUP BY h ORDER BY n DESC, h LIMIT \(max(0, min(limit, 10_000)))
+                """)
+            var out: [Int64] = []
+            while try st.step() { out.append(st.int(0)) }
+            return out
         }
     }
 
@@ -196,7 +296,9 @@ extension ArchiveReader {
             case .newest: out.sort(by: Self.newestFirst)
             case .oldest: out.sort { Self.newestFirst($1, $0) }
             }
-            return Array(out.dropFirst(max(0, offset)).prefix(n))
+            var page = Array(out.dropFirst(max(0, offset)).prefix(n))
+            try attachPostMedia(&page)
+            return page
         }
     }
 

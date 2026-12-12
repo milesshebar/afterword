@@ -6,6 +6,7 @@ import ArchiveCore
 ///   --archive <dir>            open this archive root instead of the saved one
 ///   --snapshot <outdir>        headless: render the main views to PNGs with ImageRenderer, print a report, exit
 ///   --query <text>             search term for the snapshot's search view (default "pizza")
+///   --posts-query <text>       search term for the snapshot's Posts search (default: a word of a post with photos)
 enum Launch {
     static func value(after flag: String) -> String? {
         let a = CommandLine.arguments
@@ -14,6 +15,7 @@ enum Launch {
     }
     static var archiveFlag: String? { value(after: "--archive") }
     static var snapshotDir: String? { value(after: "--snapshot") }
+    static var postsQuery: String? { value(after: "--posts-query") }
 }
 
 @main

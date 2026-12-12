@@ -106,6 +106,7 @@ struct SearchResultsView: View {
                 }
             }
             .listStyle(.sidebar)
+            .quickLookPreview(Binding(get: { app.postQuickLookURL }, set: { app.postQuickLookURL = $0 }), in: app.postQuickLookItems)
         } else if isSnapshot {
             Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .overlay(alignment: .top) {

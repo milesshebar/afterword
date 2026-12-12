@@ -289,9 +289,13 @@ public final class WebService: @unchecked Sendable {
     public static let pageLimit = 200
     public static let searchLimit = 100
 
-    public init(root: ArchiveRoot) throws {
+    /// The PhotoPrism library post photos link to (`<PREFIX>_PHOTOPRISM_URL`); nil = those photos show without a link.
+    public let photoprismBase: URL?
+
+    public init(root: ArchiveRoot, environment: [String: String] = ProcessInfo.processInfo.environment) throws {
         self.root = root
         reader = try ArchiveReader(root: root)
+        photoprismBase = PhotoPrismLink.base(environment: environment)
         try refresh()
     }
 
@@ -489,13 +493,13 @@ public final class WebService: @unchecked Sendable {
         let handles = try personHandles(id)
         let items = try reader.posts(handles: handles, limit: limit, before: before)
         let last = items.count == limit ? items.last : nil
-        return WebPosts(entries: ArchiveReader.groupAlbums(items, zone: zone), nextTs: last?.ts, nextID: last?.id)
+        return WebPosts(entries: PhotoPrismLink.fill(ArchiveReader.groupAlbums(items, zone: zone), base: photoprismBase), nextTs: last?.ts, nextID: last?.id)
     }
 
     /// Posts and comments matching the words, everywhere or with one person, best match, newest or oldest first.
     public func searchPosts(_ text: String, person: Int64?, order: PostsOrder, limit: Int, offset: Int) throws -> [PostItem] {
         let filter = try person.map { PostsFilter(handles: try personHandles($0)) } ?? PostsFilter()
-        return try reader.searchPosts(text, filter: filter, order: order, limit: limit, offset: offset)
+        return PhotoPrismLink.fill(try reader.searchPosts(text, filter: filter, order: order, limit: limit, offset: offset), base: photoprismBase)
     }
 
     public func thread(_ id: Int64) throws -> WebThread {
@@ -730,7 +734,8 @@ public final class WebService: @unchecked Sendable {
     /// The stored file for a content hash, checked to be a plain root-relative path inside media/.
     public func mediaFile(sha256: String) throws -> (url: URL, info: AttachmentInfo)? {
         guard sha256.count == 64, sha256.allSatisfy({ $0.isHexDigit && !$0.isUppercase }) else { throw WebError(400, "bad hash") }
-        guard let a = try reader.attachment(sha256: sha256) ?? reader.recordingMedia(sha256: sha256) ?? reader.voiceMessageMedia(sha256: sha256) else { return nil }
+        guard let a = try reader.attachment(sha256: sha256) ?? reader.recordingMedia(sha256: sha256) ?? reader.voiceMessageMedia(sha256: sha256)
+                ?? reader.postMediaFile(sha256: sha256) else { return nil }
         let p = a.mediaPath
         guard !p.isEmpty, !p.hasPrefix("/"), !p.contains(".."), p.hasPrefix(ArchiveRoot.mediaDirName + "/") else { return nil }
         // inside the media folder also once symlinks are resolved (a symlinked folder must not let a hash name a file elsewhere)

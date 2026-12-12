@@ -9,7 +9,7 @@ const block = src.slice(src.indexOf('// BEGIN pure post helpers'), src.indexOf('
 assert.ok(block.length > 100, 'helper block found');
 const ctx = { URL, Intl };
 vm.createContext(ctx);
-vm.runInContext(block + '\n;globalThis.H = { postEsc, safeHref, postTextHTML, postWho, postsSearchParams, postsScopeOffered, viewerZone };', ctx);
+vm.runInContext(block + '\n;globalThis.H = { postEsc, safeHref, postTextHTML, postWho, postsSearchParams, postsScopeOffered, viewerZone, postMediaView, albumThumbs };', ctx);
 const H = ctx.H;
 let n = 0;
 const t = (name, f) => { f(); n++; console.log('ok', name); };
@@ -52,5 +52,38 @@ t('posts search passes the person scope and the order, and offers no thread scop
 });
 
 t('the viewer zone is an IANA name', () => { assert.match(H.viewerZone(), /^[A-Za-z_]+(\/[A-Za-z_+-]+)*$|^UTC$|^$/); });
+
+const SHA = 'ab'.repeat(32);
+t('a stored post photo shows its thumbnail and opens large; a video plays; another file opens', () => {
+  assert.deepEqual({ ...H.postMediaView({ sha256: SHA, kind: 'image', filename: 'a.jpg' }) },
+    { type: 'image', thumb: 'thumb/' + SHA + '/480', large: 'thumb/' + SHA + '/1600', src: 'media/' + SHA, name: 'a.jpg' });
+  assert.deepEqual({ ...H.postMediaView({ sha256: SHA, kind: 'video', filename: null }) }, { type: 'video', src: 'media/' + SHA, name: '' });
+  assert.equal(H.postMediaView({ sha256: SHA, kind: 'file' }).type, 'file');
+});
+
+t('only a 64-hex hash reaches a media URL', () => {
+  for (const bad of ['../../etc/passwd', 'AB'.repeat(32), 'ab'.repeat(31), SHA + '/x', null, 7]) {
+    const v = H.postMediaView({ sha256: bad, kind: 'image' });
+    assert.equal(v.type, 'missing', String(bad));
+    assert.equal(v.src, undefined);
+  }
+});
+
+t('a PhotoPrism photo links to its page only by an http(s) link the server gave', () => {
+  const link = 'https://photos.example/library/browse?view=cards&q=uid:pq1abc';
+  assert.deepEqual({ ...H.postMediaView({ sha256: null, photoprismUID: 'pq1abc', link, kind: 'image', filename: '1.jpg' }) },
+    { type: 'photoprism', href: link, name: '1.jpg', label: 'Photo in PhotoPrism' });
+  assert.equal(H.postMediaView({ photoprismUID: 'pq1abc', link: null, kind: 'image' }).href, null);
+  assert.equal(H.postMediaView({ photoprismUID: 'pq1abc', link: 'javascript:alert(1)', kind: 'image' }).href, null);
+  assert.equal(H.postMediaView({ photoprismUID: 'pq1abc', kind: 'video' }).label, 'Video in PhotoPrism');
+});
+
+t('an album line previews the first stored photos of its posts', () => {
+  const items = [{ media: [{ sha256: SHA, kind: 'image' }] }, { media: [{ photoprismUID: 'x', kind: 'image' }] }, { media: [] }, {},
+                 ...Array.from({ length: 8 }, () => ({ media: [{ sha256: SHA, kind: 'image' }] }))];
+  assert.equal(H.albumThumbs(items).length, 6);
+  assert.equal(H.albumThumbs(items, 2)[0], 'thumb/' + SHA + '/480');
+  assert.deepEqual([...H.albumThumbs([{ media: [{ sha256: SHA, kind: 'video' }] }])], []);
+});
 
 console.log(`${n} tests OK`);

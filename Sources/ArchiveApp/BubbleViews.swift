@@ -166,6 +166,8 @@ struct AttachmentView: View {
 
 struct ThumbnailView: View {
     let attachment: AttachmentInfo
+    var size = CGSize(width: 230, height: 172)
+    var corner: CGFloat = 16
     // The macOS 27 SDK in the Command Line Tools makes @State a macro whose plugin only ships with Xcode, so state is
     // declared with the State struct directly (exactly what the wrapper expands to).
     private var _image = State<NSImage?>(initialValue: nil)
@@ -173,8 +175,10 @@ struct ThumbnailView: View {
     private var image: NSImage? { get { _image.wrappedValue } nonmutating set { _image.wrappedValue = newValue } }
     private var failed: Bool { get { _failed.wrappedValue } nonmutating set { _failed.wrappedValue = newValue } }
 
-    init(attachment: AttachmentInfo) {
+    init(attachment: AttachmentInfo, size: CGSize = CGSize(width: 230, height: 172), corner: CGFloat = 16) {
         self.attachment = attachment
+        self.size = size
+        self.corner = corner
         _image = State<NSImage?>(initialValue: Thumbnails.shared.cached(attachment.sha256))
     }
 
@@ -192,8 +196,8 @@ struct ThumbnailView: View {
                 ProgressView().controlSize(.small)
             }
         }
-        .frame(width: 230, height: 172)
-        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .frame(width: size.width, height: size.height)
+        .clipShape(RoundedRectangle(cornerRadius: corner, style: .continuous))
         .task(id: attachment.sha256) {
             if image == nil {
                 let img = await Thumbnails.shared.load(attachment)

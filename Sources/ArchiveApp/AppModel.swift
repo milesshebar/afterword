@@ -734,6 +734,30 @@ final class AppModel {
 
     func clearSearch() { searchText = ""; searchHits = []; postHits = []; selectedHitID = nil }
 
+    // MARK: post photos and videos
+
+    /// The PhotoPrism library a post photo the archive links to rather than copies opens in: `defaults write <bundle id> photoprismURL <url>`,
+    /// else `<PREFIX>_PHOTOPRISM_URL`. nil (the default) shows those photos as a label without a link.
+    static var photoprismBase: URL? {
+        PhotoPrismLink.base(UserDefaults.standard.string(forKey: "photoprismURL") ?? ProcessInfo.processInfo.environment[PhotoPrismLink.environmentKey])
+    }
+    var postQuickLookURL: URL?
+    var postQuickLookItems: [URL] = []
+
+    /// A post's stored file on disk (nil for a PhotoPrism link or a path outside the media folder).
+    func fileURL(_ m: PostMedia) -> URL? {
+        guard let a = m.attachment, a.mediaPath.hasPrefix(ArchiveRoot.mediaDirName + "/"), !a.mediaPath.contains("..") else { return nil }
+        return root.resolve(relativePath: a.mediaPath)
+    }
+
+    /// Quick Look over the post's stored photos and videos, starting at this one (as a message's attachments do).
+    func quickLook(_ m: PostMedia, in item: PostItem) {
+        let urls = item.media.compactMap { fileURL($0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+        guard let u = fileURL(m), urls.contains(u) else { return }
+        postQuickLookItems = urls
+        postQuickLookURL = u
+    }
+
     // MARK: posts
 
     /// A person opened: back to their messages, their total counted so the toggle shows only when they have posts.

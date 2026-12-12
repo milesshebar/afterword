@@ -133,6 +133,19 @@ a { color: var(--accent); }
 .post-row .post-link { display: block; font-size: 13px; margin-top: 3px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .album-row { width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); font: inherit; }
 .album-items { padding-left: 14px; border-left: 3px solid var(--line); }
+.post-media { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; margin-top: 6px; cursor: default; }
+.post-media .att { max-width: min(100%, 420px); margin: 0; cursor: zoom-in; }
+.post-media .att img { max-height: 300px; }
+.post-media .att video, .post-media .att.file { cursor: auto; }
+.post-media .att.file { white-space: nowrap; text-decoration: none; max-width: min(100%, 360px); }
+.post-media .att.file span { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.post-media.on-post .att.file { font-size: 13px; padding: 6px 10px; }
+.post-media.multi .att img { height: 170px; max-width: 240px; min-width: 0; }
+.post-media.multi .att video { max-height: 240px; }
+.post-media.on-post .att img { width: 72px; height: 72px; min-width: 0; min-height: 0; object-fit: cover; }
+.post-media.on-post .att video { max-height: 120px; }
+.album-thumbs { display: flex; gap: 4px; margin-top: 6px; overflow: hidden; }
+.album-thumbs img { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; background: var(--bubble); flex: none; }
 
 /* voicemails and voice memos: a card with a player and the machine transcript */
 .rec { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; margin: 8px 10px; }

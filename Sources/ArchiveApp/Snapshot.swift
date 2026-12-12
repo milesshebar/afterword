@@ -234,6 +234,27 @@ enum SnapshotRunner {
             }
         }
 
+        // 6e. Posts: the person whose posts carry the most photos and videos, their first lines with media (an album line folded, then
+        // its photos), and a Posts search for a word of one of those posts.
+        let byHandle = Dictionary(model.people.persons.values.flatMap { p in p.handles.map { ($0.handleID, p) } }, uniquingKeysWith: { a, _ in a })
+        if let reader = model.reader, let person = ((try? reader.handlesByPostMedia()) ?? []).lazy.compactMap({ byHandle[$0] }).first {
+            let items = (try? reader.posts(handles: person.handles.map(\.handleID), limit: 600)) ?? []
+            let entries = ArchiveReader.groupAlbums(items).filter { $0.items.contains { !$0.media.isEmpty } }
+            let shown = Array(entries.prefix(5))
+            for e in shown { for it in e.items.prefix(e.album == nil ? 1 : 8) { for m in it.media { if let a = m.attachment, a.isImage { _ = Thumbnails.shared.loadSync(a) } } } }
+            log("posts: \(person.handles.count) handle(s), \(items.count) posts and comments loaded, \(entries.count) lines with media, PhotoPrism links \(items.flatMap(\.media).filter { $0.photoprismUID != nil }.count)")
+            render(PostsSnapshot(title: "Posts and comments", entries: shown), name: "posts-person", dark: false, model: model, size: CGSize(width: 820, height: 1100))
+            render(PostsSnapshot(title: "Posts and comments", entries: shown), name: "posts-person-dark", dark: true, model: model, size: CGSize(width: 820, height: 1100))
+            let word = Launch.postsQuery ?? items.first { !$0.media.isEmpty && ($0.body ?? "").count > 8 }?.body?
+                .split(whereSeparator: { !$0.isLetter }).map(String.init).filter { $0.count >= 5 }.first
+            if let word, let hits = try? reader.searchPosts(word, limit: 12), !hits.isEmpty {
+                for it in hits { for m in it.media { if let a = m.attachment, a.isImage { _ = Thumbnails.shared.loadSync(a) } } }
+                log("posts search \"\(word)\": \(hits.count) hits, \(hits.filter { !$0.media.isEmpty }.count) with media")
+                render(PostsSnapshot(title: "Posts search: \(word)", entries: hits.prefix(6).map { PostEntry(album: nil, day: nil, items: [$0]) }),
+                       name: "posts-search", dark: false, model: model, size: CGSize(width: 820, height: 1100))
+            }
+        }
+
         // 7. settings.
         render(SettingsView(), name: "settings", dark: false, model: model, size: CGSize(width: 560, height: 420))
 
@@ -264,6 +285,29 @@ enum SnapshotRunner {
                 VStack { RecordingCard(row: card); Spacer() }.padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .textBackgroundColor))
             }
+        }
+    }
+
+    /// A posts list as plain stacks: each line as the app shows it, an album line followed by its first photos (expanded).
+    struct PostsSnapshot: View {
+        let title: String
+        let entries: [PostEntry]
+        var body: some View {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(title).font(.title2.weight(.semibold))
+                ForEach(entries) { e in
+                    if e.album != nil {
+                        PostEntryRow(entry: e)
+                        VStack(alignment: .leading, spacing: 8) { ForEach(e.items.prefix(2)) { PostRow(item: $0) } }.padding(.leading, 18)
+                    } else {
+                        PostEntryRow(entry: e)
+                    }
+                    Divider()
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(16)
+            .background(.background)       // follows the render's color scheme (an AppKit color here resolved light in dark renders)
         }
     }
 

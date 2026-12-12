@@ -638,7 +638,61 @@ function postsSearchParams(state, scope) {
 function postsScopeOffered(scope) { return !!scope.person; }
 // The viewer's zone, so the server folds albums by each row's own local day (daylight saving included).
 function viewerZone() { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { return ''; } }
+// A post's photo or video as the page shows it, like a message attachment: a stored photo (its thumbnail, opening large), a stored
+// video (played here), another stored file (opened); or a photo the archive links to in PhotoPrism rather than copies (a link to its
+// page there when the server knows PhotoPrism's address, else a plain label). Only a 64-hex hash reaches a media URL.
+function postMediaView(m) {
+  const name = String((m && m.filename) || '');
+  const sha = m && typeof m.sha256 === 'string' && /^[0-9a-f]{64}$/.test(m.sha256) ? m.sha256 : null;
+  if (sha) {
+    if (m.kind === 'image') return { type: 'image', thumb: 'thumb/' + sha + '/480', large: 'thumb/' + sha + '/1600', src: 'media/' + sha, name };
+    if (m.kind === 'video') return { type: 'video', src: 'media/' + sha, name };
+    return { type: 'file', src: 'media/' + sha, name };
+  }
+  if (m && m.photoprismUID) return { type: 'photoprism', href: safeHref(m.link), name, label: (m.kind === 'video' ? 'Video' : 'Photo') + ' in PhotoPrism' };
+  return { type: 'missing', name };
+}
+// An album line's preview: the first few stored photos of its posts' media.
+function albumThumbs(items, max = 6) {
+  const out = [];
+  for (const it of items || []) for (const m of it.media || []) {
+    const v = postMediaView(m);
+    if (v.type === 'image' && out.length < max) out.push(v.thumb);
+  }
+  return out;
+}
 // END pure post helpers
+function postMediaEl(it) {
+  const media = it.media || [];
+  if (!media.length) return null;
+  // a comment shows the photos of the post it is on, small, as that post's context
+  const box = h('div', { class: 'post-media' + (it.isComment ? ' on-post' : media.length > 1 ? ' multi' : '') });
+  for (const m of media) {
+    const v = postMediaView(m);
+    const chip = () => v.type === 'photoprism'
+      ? (v.href ? h('a', { class: 'att file', href: v.href, target: '_blank', rel: 'noopener noreferrer' }, '🖼 ' + v.label, h('span', {}, v.name))
+                : h('div', { class: 'att file' }, '🖼 ' + v.label, h('span', {}, v.name)))
+      : v.src ? h('a', { class: 'att file', href: v.src, target: '_blank', rel: 'noopener' }, '📎 ' + (v.name || m.mime || 'file'), h('span', {}, m.bytes ? bytes(m.bytes) : ''))
+      : h('div', { class: 'att file' }, '📎 ' + (v.name || 'file') + ' (not in the archive)');
+    if (v.type === 'image') {
+      const img = h('img', { src: v.thumb, alt: v.name || 'photo', loading: 'lazy', decoding: 'async' });
+      const el = h('div', { class: 'att', onclick: () => postLightbox(v, it, m) }, img);
+      img.addEventListener('error', () => el.replaceWith(chip()));
+      box.append(el);
+    } else if (v.type === 'video') {
+      box.append(h('div', { class: 'att' }, h('video', { controls: true, preload: 'metadata', playsinline: true, src: v.src })));
+    } else box.append(chip());
+  }
+  return box;
+}
+function postLightbox(v, it, m) {
+  const box = h('div', { class: 'lightbox' },
+    h('div', { class: 'top' }, h('button', { html: ICON.close, onclick: () => box.remove() }), h('a', { href: v.src, target: '_blank', rel: 'noopener' }, 'Open original')),
+    h('div', { class: 'pic', onclick: () => box.remove() }, h('img', { src: v.large, alt: v.name || 'photo' })),
+    h('div', { class: 'cap' }, fmt.full.format(new Date(it.ts)) + (v.name ? ' · ' + v.name : '') + (m.bytes ? ' · ' + bytes(m.bytes) : '')));
+  window.addEventListener('hashchange', () => box.remove(), { once: true });   // gone with the page it was opened on
+  document.body.append(box);
+}
 function postRow(it) {
   const who = postWho(it);
   const head = it.isComment ? (it.onMe ? who + ' commented on your post' : it.target ? who + ' commented on ' + it.target + "'s post" : who + ' commented')
@@ -651,6 +705,7 @@ function postRow(it) {
     h('div', { class: 'snip', html: text }),
     it.isComment && it.postBody ? h('div', { class: 'post-on' }, 'on: ' + it.postBody) : null,
     href ? h('a', { class: 'post-link', href, target: '_blank', rel: 'noopener noreferrer' }, it.link) : it.link && !it.isComment ? h('div', { class: 'post-meta' }, it.link) : null,
+    postMediaEl(it),
     h('div', { class: 'post-meta' }, meta));
 }
 function postEntry(e) {
@@ -659,7 +714,8 @@ function postEntry(e) {
   const head = h('button', { class: 'hit-row album-row', onclick: () => {
     if (!box.childElementCount) box.replaceChildren(...e.items.map(postRow));
     box.classList.toggle('hidden');
-  } }, h('div', { class: 'top' }, h('b', {}, e.album + ': ' + e.items.length + ' photos'), h('span', {}, e.day || '')));
+  } }, h('div', { class: 'top' }, h('b', {}, e.album + ': ' + e.items.length + ' photos'), h('span', {}, e.day || '')),
+    ...[albumThumbs(e.items)].filter(t => t.length).map(t => h('div', { class: 'album-thumbs' }, ...t.map(src => h('img', { src, alt: '', loading: 'lazy', decoding: 'async' })))));
   return h('div', {}, head, box);
 }
 
