@@ -11,7 +11,7 @@ archivectl: \(Product.name) command line
 usage: archivectl [--archive <dir>] <command> [options]
 
 commands:
-  import [--origin <label>] [--me <name>] [--fb-zone <IANA zone>] [--until <YYYY-MM-DD>] [--since <YYYY-MM-DD>] [--skip-known] [--add-only] [--place-orphans] [--hold <file>] [--ledger <file>] [--attachments <dir>] <path...>
+  import [--origin <label>] [--me <name>] [--fb-zone <IANA zone>] [--separate-account <username>] [--until <YYYY-MM-DD>] [--since <YYYY-MM-DD>] [--skip-known] [--add-only] [--place-orphans] [--hold <file>] [--ledger <file>] [--attachments <dir>] <path...>
                                         import SMS Backup & Restore XML exports, unencrypted iPhone backup folders, and Meta
                                         "Download your information" HTML exports (Facebook Messenger, Instagram; the export's
                                         root folder, detected by your_facebook_activity/ or your_instagram_activity/).
@@ -19,7 +19,10 @@ commands:
                                         for sms-*.xml, backup folders and Meta exports one level down.
                                         A GroupMe account-data export (unzipped: profile/profile.json plus one folder per
                                         conversation) is detected the same way; unzip the .zip into an empty folder first.
-                                        --me names you in a Meta export when it cannot be detected
+                                        --me names you in a Meta export when it cannot be detected; Meta exports made in JSON
+                                        (message_N.json) are read like the HTML ones, with their exact times
+                                        --separate-account <username>: the Meta export is of another account (a project or shared one): its
+                                        own messages are stored as that account's, never as yours (--me, else the archive's stored name, is you)
                                         --fb-zone <zone> (e.g. America/New_York) reads a Facebook export's times in that zone with DST instead of the page
                                         header's fixed offset (some exports state UTC-05:00 in the header but print every time in Eastern with DST)
                                         A Messages chat.db snapshot (sqlite3 ~/Library/Messages/chat.db ".backup <copy>") is detected by its
@@ -266,6 +269,12 @@ do {
             fbZone = args[i + 1]
             args.removeSubrange(i...(i + 1))
         }
+        var separateAccount: String?
+        if let i = args.firstIndex(of: "--separate-account") {
+            guard i + 1 < args.count, !args[i + 1].isEmpty else { eprint("--separate-account needs the account's username"); exit(2) }
+            separateAccount = args[i + 1]
+            args.removeSubrange(i...(i + 1))
+        }
         var until: String?
         if let i = args.firstIndex(of: "--until") {
             guard i + 1 < args.count else { eprint("--until needs YYYY-MM-DD"); exit(2) }
@@ -314,6 +323,9 @@ do {
         let files = expandInputs(args)
         if files.isEmpty { eprint("nothing to import\n\n" + usage); exit(2) }
         if origin != nil, files.count > 1 { eprint("--origin applies to a single file or backup"); exit(2) }
+        if separateAccount != nil {
+            guard files.count == 1, case .meta = files[0] else { eprint("--separate-account applies to a single Meta export"); exit(2) }
+        }
         if addOnly || placeOrphans || !holdKeys.isEmpty || ledgerURL != nil {
             guard files.count == 1, case .chatdb = files[0] else { eprint("--add-only, --place-orphans, --hold and --ledger apply to a single chat.db snapshot"); exit(2) }
         }
@@ -327,7 +339,7 @@ do {
             do {
                 switch input {
                 case .meta(let f, let service):
-                    let rep = try MetaImporter.importExport(at: f, service: service, into: db, root: root, options: { var o = MetaImportOptions(me: me); o.facebookZone = fbZone; return o }(), origin: origin) { p in
+                    let rep = try MetaImporter.importExport(at: f, service: service, into: db, root: root, options: { var o = MetaImportOptions(me: me); o.facebookZone = fbZone; o.separateAccount = separateAccount; return o }(), origin: origin) { p in
                         if p.foldersDone % 50 == 0 || p.foldersDone == p.foldersTotal { eprint("  \(p.foldersDone)/\(p.foldersTotal) threads  \(p.messages) messages") }
                     }
                     let s = rep.stats
@@ -337,7 +349,7 @@ do {
                     }
                     func day(_ ms: Int64?) -> String { ms.map { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double($0) / 1000)).prefix(10).description } ?? "-" }
                     print("""
-                    \(f.lastPathComponent): \(service.label) export imported in \(secs()) s (you are "\(rep.me ?? "?")")
+                    \(f.lastPathComponent): \(service.label) export imported in \(secs()) s (you are "\(rep.me ?? "?")"\(rep.accountOwner.map { "; the account \(separateAccount ?? "") is \"\($0)\", stored as a person" } ?? ""))
                       thread folders \(s.threadFolders): imported \(s.foldersImported), already there \(s.foldersSkipped)   by origin \(s.foldersByOrigin.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
                       pages \(s.files)   message blocks \(s.blocks)   new rows \(s.inserted) (by origin \(s.messagesByOrigin.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")))   duplicates (linked, kept) \(s.duplicates)
                       system \(s.system)   calls \(s.calls)   unsent \(s.unsent)   reactions \(s.reactions)   emoji-only \(s.emojiOnly)   repeated across pages \(s.repeatedAcrossFiles)

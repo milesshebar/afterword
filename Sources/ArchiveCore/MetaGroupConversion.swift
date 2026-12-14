@@ -71,7 +71,7 @@ public enum MetaGroupConversion {
             var pages: [MetaFile] = []
             var title = ""
             for u in f.files {
-                let page = MetaFileParser.parse(data: try Data(contentsOf: u, options: .alwaysMapped))
+                let page = try MetaImporter.loadPage(u)
                 if title.isEmpty { title = page.title.trimmingCharacters(in: .whitespacesAndNewlines) }
                 pages.append(page)
             }

@@ -3,7 +3,7 @@
 
 Fixtures are synthetic: the markup shapes (class names, nesting, label tables) are cut from the real 2025 pages; every name, id
 and text is invented."""
-import datetime, os, sys, tempfile, unittest
+import collections, datetime, os, sys, tempfile, unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -256,6 +256,83 @@ class Instagram(unittest.TestCase):
         self.assertEqual(head["account"], "instagram:other_account")
         cs = [r for r in recs if r["type"] == "comment"]
         self.assertTrue(all(c["by_me"] is False and c["author"] == "other_account" for c in cs))
+
+
+def mangle(v):
+    """Meta's JSON spelling of a string: each UTF-8 byte as one code point."""
+    if isinstance(v, str):
+        return v.encode("utf-8").decode("latin-1")
+    if isinstance(v, list):
+        return [mangle(x) for x in v]
+    if isinstance(v, dict):
+        return {k: mangle(x) for k, x in v.items()}
+    return v
+
+
+class InstagramJSON(unittest.TestCase):
+    """An export made in JSON: the same records as the HTML reader, times exact to the second."""
+
+    def build(self, owner="other_account"):
+        import json
+        d = tempfile.mkdtemp()
+        a = os.path.join(d, "your_instagram_activity")
+        post = {"media": [{"uri": "media/posts/202012/17800000000000005.jpg", "creation_timestamp": 1165415400, "title": "an invented caption ’"},
+                          {"uri": "media/posts/202012/17800000000000006.jpg", "creation_timestamp": 1165415400, "title": ""}]}
+        files = {
+            "media/posts_1.json": [post],
+            "media/posts.json": [{"timestamp": 1165415401, "media": [], "label_values": [{"label": "Caption", "value": "an invented caption ’"}]}],
+            "media/stories.json": {"ig_stories": [{"uri": "media/stories/202101/17800000000000007.mp4", "creation_timestamp": 1168996860, "title": ""}]},
+            "media/profile_photos.json": {"ig_profile_picture": [{"uri": "media/posts/17800000000000008.jpg", "creation_timestamp": 1160000000, "title": ""}]},
+            "media/other_content.json": [{"timestamp": 1170000000, "media": [], "label_values": [{"label": "Media", "media": [{"uri": "", "creation_timestamp": 1}]}]},
+                                         {"timestamp": 1160000001, "media": [], "label_values": [{"label": "Media", "media": [{"uri": "media/posts/17800000000000008.jpg", "creation_timestamp": 1}]}]}],
+            "comments/post_comments_1.json": [
+                {"string_map_data": {"Comment": {"value": "thanks!! 🍺"}, "Media Owner": {"value": owner}, "Time": {"timestamp": 1166895780}}},
+                {"string_map_data": {"Comment": {"value": "the made-up remark"}, "Media Owner": {"value": "other.user"}, "Time": {"timestamp": 1158174480}}},
+                {"string_map_data": {"Comment": {"value": ""}, "Media Owner": {"value": "other.user"}, "Time": {"timestamp": 1158174481}}}],
+            "likes/liked_posts.json": [{"timestamp": 1167279540, "label_values": []}],
+            "likes/liked_comments.json": {"likes_comment_likes": [{"title": "x", "string_list_data": [{"timestamp": 1167279541}]}]},
+        }
+        for rel, body in files.items():
+            p = os.path.join(a, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w", encoding="utf-8") as f:
+                json.dump(mangle(body), f)
+        return d
+
+    def test_told_apart_from_an_html_export(self):
+        self.assertTrue(pr.is_json_export(self.build()))
+        d = tempfile.mkdtemp()
+        write_tree(d, {"your_instagram_activity/media/posts_1.html": page([], gen="")})
+        self.assertFalse(pr.is_json_export(d))
+
+    def test_a_separate_accounts_records_to_the_second(self):
+        head, recs = pr.read_instagram_json(self.build(), "host:/ig", "instagram:other_account", "other_account", separate=True)
+        self.assertEqual((head["export"], head["account"], head["time_rule"]), ("ig-other_account-json", "instagram:other_account", "Unix seconds in the export (JSON)"))
+        posts = [r for r in recs if r["type"] == "post"]
+        p = next(r for r in posts if r["kind"] == "post")
+        self.assertEqual((p["body"], p["external_id"], p["precision"], p["ts_ms"], p["by_me"], p["author"]),
+                         ("an invented caption ’", "17800000000000005", "second", 1165415400000, False, "other_account"))
+        self.assertEqual(p["media"], ["media/posts/202012/17800000000000005.jpg", "media/posts/202012/17800000000000006.jpg"])
+        self.assertEqual(sorted(r["kind"] for r in posts), ["post", "profile-photo", "story"])
+        skips = collections.Counter((r["what"], r["reason"]) for r in recs if r["type"] == "skip")
+        self.assertEqual(skips, {("post", "repeat-in-export"): 1, ("other-content", "empty-record"): 1, ("other-content", "repeat-in-export"): 1,
+                                 ("comment", "empty-record"): 1,
+                                 ("like", "likes-left-out"): 2})
+        cs = [r for r in recs if r["type"] == "comment"]
+        own = next(c for c in cs if c["body"] == "thanks!! 🍺")
+        self.assertEqual((own["on"], own["on_me"], own["by_me"], own["author"], own["precision"], own["ts_ms"]),
+                         ("other_account", False, False, "other_account", "second", 1166895780000))
+        self.assertEqual(len({r["dkey"] for r in recs if r.get("dkey")}), len([r for r in recs if r.get("dkey")]))
+
+    def test_the_owners_own_comments_are_his(self):
+        _, recs = pr.read_instagram_json(self.build("caseykeeper"), None, "instagram:caseykeeper", "caseykeeper")
+        own = next(c for c in recs if c["type"] == "comment" and c["body"].startswith("thanks"))
+        self.assertEqual((own["on"], own["on_me"], own["by_me"], own["context"]), (None, True, True, "on his own post"))
+
+    def test_repair_leaves_real_text_alone(self):
+        self.assertEqual(pr.repair(mangle("caf\u00e9 \u2019")), "caf\u00e9 \u2019")
+        self.assertEqual(pr.repair("caf\u00e9"), "caf\u00e9")
+        self.assertEqual(pr.repair("\u2764"), "\u2764")
 
 
 class Facebook2025Pairing(unittest.TestCase):

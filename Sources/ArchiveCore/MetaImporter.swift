@@ -26,6 +26,12 @@ public struct MetaImportOptions: Sendable {
     /// "UTC-05:00" (the offset on the day it was made) but prints every time in US Eastern wall clock with DST (measured against another
     /// export of the same account: exactly 3600 s apart from the March to the November change, equal in winter).
     public var facebookZone: String?
+    /// The export is of another account than the archive owner's own (a project or shared account), named here by its username. Its
+    /// own messages are stored as that account's, a person like any other, never as mine; `me` (or the archive's stored
+    /// `<service>.me`) names the archive owner, who may appear in it as one of the people it wrote to. Its threads with others are
+    /// stored as groups of the account and them (so they never join my own one-to-one threads), titled "<title> (<account>)". The
+    /// stored `<service>.me` and the Instagram usernames are left alone.
+    public var separateAccount: String?
     public init(me: String? = nil) { self.me = me }
 }
 
@@ -65,6 +71,8 @@ public struct MetaImportReport: Sendable {
     public var status: Status
     public var service: MetaService
     public var me: String?
+    /// With `separateAccount`: the export owner's display name, stored as that account's handle.
+    public var accountOwner: String?
     public var stats: MetaImportStats
     /// Instagram only: the usernames resolved at the end of the import (nil for Messenger, or when resolution failed, see `usernameError`).
     public var usernames: InstagramUsernames.Report?
@@ -110,7 +118,7 @@ public enum MetaImporter {
         var category: (dir: String, origin: String, hidden: Bool)
         var name: String
         var url: URL
-        var files: [URL]            // message_1.html, message_2.html, ... (newest page first)
+        var files: [URL]            // message_1.html, message_2.html, ... (newest page first); message_N.json in a JSON export
         var externalID: String { String(name.split(separator: "_", omittingEmptySubsequences: true).last ?? Substring(name)) }
     }
 
@@ -123,17 +131,28 @@ public enum MetaImporter {
             guard let kids = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.isDirectoryKey]) else { continue }
             for k in kids.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 guard (try? k.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-                let files = ((try? fm.contentsOfDirectory(at: k, includingPropertiesForKeys: nil)) ?? [])
-                    .compactMap { u -> (Int, URL)? in
+                let listing = (try? fm.contentsOfDirectory(at: k, includingPropertiesForKeys: nil)) ?? []
+                func pages(_ ext: String) -> [URL] {
+                    listing.compactMap { u -> (Int, URL)? in
                         let n = u.lastPathComponent
-                        guard n.hasPrefix("message_"), n.hasSuffix(".html"), let i = Int(n.dropFirst(8).dropLast(5)) else { return nil }
+                        guard n.hasPrefix("message_"), n.hasSuffix("." + ext), let i = Int(n.dropFirst(8).dropLast(ext.count + 1)) else { return nil }
                         return (i, u)
                     }
                     .sorted { $0.0 < $1.0 }.map { $0.1 }
+                }
+                // One format per folder: the HTML pages when there are any, else the JSON ones (an export is made in one or the other).
+                let html = pages("html")
+                let files = html.isEmpty ? pages("json") : html
                 if !files.isEmpty { out.append(ThreadFolder(category: cat, name: k.lastPathComponent, url: k, files: files)) }
             }
         }
         return out
+    }
+
+    /// One page of a thread folder, HTML or JSON by its extension.
+    static func loadPage(_ u: URL) throws -> MetaFile {
+        let data = try Data(contentsOf: u, options: .alwaysMapped)
+        return u.pathExtension.lowercased() == "json" ? try MetaJSONParser.parse(data: data) : MetaFileParser.parse(data: data)
     }
 
     // MARK: import
@@ -151,7 +170,8 @@ public enum MetaImporter {
         var hashes: [String] = []
         var bytesByFolder: [Int64] = []
         for f in folders {
-            var h = "meta-thread-v1|\(service.rawValue)|\(f.name)\n"
+            // a separate account's import is another import of the folder than an owner's (the prefix is unchanged otherwise)
+            var h = "meta-thread-v1|\(service.rawValue)|\(f.name)\n" + (options.separateAccount.map { "separate-account|\($0)\n" } ?? "")
             var total: Int64 = 0
             for u in f.files {
                 let (hex, n) = try Hashing.sha256Hex(ofFile: u)
@@ -166,16 +186,38 @@ public enum MetaImporter {
         if try sel.step() {
             let st = sel.string(0).flatMap { try? JSONDecoder().decode(MetaImportStats.self, from: Data($0.utf8)) } ?? MetaImportStats()
             sel.reset()
-            return MetaImportReport(status: .alreadyImported, service: service, me: try metaValue(db, "\(service.rawValue).me"), stats: st)
+            return MetaImportReport(status: .alreadyImported, service: service, me: try metaValue(db, "\(service.rawValue).me"), accountOwner: nil, stats: st)
         }
         sel.reset()
 
-        let me = try detectMe(service: service, folders: folders, options: options)
-        try setMeta(db, "\(service.rawValue).me", me)
-        try setMeta(db, "\(service.rawValue).time_rule", service == .instagram
-            ? "fixed UTC\(offsetString(options.instagramOffsetSeconds))"
-            : options.facebookZone.map { "named zone \($0) with DST (--fb-zone, latest Facebook import); earlier exports: page header UTC offset" }
-                ?? "page header UTC offset, else \(options.fallbackZone)")
+        let me: String
+        var accountOwner: String?
+        if let account = options.separateAccount {
+            // The archive owner is who "me" is; the export's owner is the account, a person.
+            var ownerOptions = options
+            ownerOptions.me = nil
+            let owner = try detectMe(service: service, folders: folders, options: ownerOptions)
+            let given = (options.me?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+            let stored = try metaValue(db, "\(service.rawValue).me")
+            guard let m = given ?? stored else {
+                throw ArchiveError("--separate-account \(account): the archive has no \(service.rawValue).me; pass --me \"<your own display name>\"")
+            }
+            guard ServiceHandle.foldName(owner) != ServiceHandle.foldName(m) else {
+                throw ArchiveError("--separate-account \(account): this export's owner is \"\(owner)\", which is you (\(m)); import it without --separate-account")
+            }
+            me = m
+            accountOwner = owner
+        } else {
+            me = try detectMe(service: service, folders: folders, options: options)
+            try setMeta(db, "\(service.rawValue).me", me)
+        }
+        // The time rule describes the printed times; a JSON export carries exact Unix times and needs none.
+        if folders.contains(where: { $0.files.first?.pathExtension.lowercased() == "html" }) {
+            try setMeta(db, "\(service.rawValue).time_rule", service == .instagram
+                ? "fixed UTC\(offsetString(options.instagramOffsetSeconds))"
+                : options.facebookZone.map { "named zone \($0) with DST (--fb-zone, latest Facebook import); earlier exports: page header UTC offset" }
+                    ?? "page header UTC offset, else \(options.fallbackZone)")
+        }
 
         let store = MediaStore(root: root)
         let ctx = Context(service: service, exportRoot: exportRoot, me: me, meFold: ServiceHandle.foldName(me), options: options, store: store)
@@ -201,8 +243,8 @@ public enum MetaImporter {
             .bind(4, bytesByFolder.reduce(0, +)).bind(5, Int64(Date().timeIntervalSince1970))
             .bind(6, String(decoding: try JSONEncoder().encode(stats), as: UTF8.self))
         try ins.run()
-        var report = MetaImportReport(status: .imported, service: service, me: me, stats: stats)
-        if service == .instagram {
+        var report = MetaImportReport(status: .imported, service: service, me: me, accountOwner: accountOwner, stats: stats)
+        if service == .instagram, options.separateAccount == nil {
             do { report.usernames = try InstagramUsernames.apply(exportRoot: exportRoot, into: db, me: me) }
             catch { report.usernameError = "\(error)" }
         }
@@ -217,10 +259,15 @@ public enum MetaImporter {
         var generated: [String: Int] = [:]
         for f in folders {
             guard let first = f.files.first, let data = try? Data(contentsOf: first, options: .alwaysMapped) else { continue }
-            let page = MetaFileParser.parse(prefix: data, bytes: 96 << 10)
+            let page = first.pathExtension.lowercased() == "json" ? ((try? MetaJSONParser.parse(data: data)) ?? MetaFile())
+                                                                   : MetaFileParser.parse(prefix: data, bytes: 96 << 10)
             if let g = MetaTime.generatedBy(inHeader: page.header) { generated[g, default: 0] += 1 }
             var seen = Set<String>()
-            for b in page.blocks { if let s = b.sender { seen.insert(ServiceHandle.foldName(s)); if perThread[ServiceHandle.foldName(s)] == nil { perThread[ServiceHandle.foldName(s)] = (s, 0) } } }
+            // a JSON page lists every participant, the owner included, also in a thread where the owner never wrote
+            for s in page.blocks.compactMap(\.sender) + page.participants {
+                let k = ServiceHandle.foldName(s)
+                seen.insert(k); if perThread[k] == nil { perThread[k] = (s, 0) }
+            }
             for k in seen { perThread[k]!.threads += 1 }
         }
         if let g = generated.max(by: { $0.value < $1.value })?.key { return g }
@@ -315,6 +362,9 @@ public enum MetaImporter {
         var g = GroupSignals()
         g.title = title
         for page in pages {
+            if !page.participants.isEmpty {
+                g.participantsBesidesMe = max(g.participantsBesidesMe, page.participants.filter { ServiceHandle.foldName($0) != meFold }.count)
+            }
             for b in page.blocks {
                 if let l = b.labelOnly {
                     if l.hasPrefix("Group Invite Link") { g.inviteLink = true }
@@ -322,10 +372,10 @@ public enum MetaImporter {
                         g.participantsBesidesMe = max(g.participantsBesidesMe, list.filter { ServiceHandle.foldName($0) != meFold }.count)
                     }
                 }
-                guard !b.timeText.isEmpty else { continue }
+                guard b.hasTime else { continue }
                 var p = Pending(tsMs: 0, senderFold: nil, isMe: false, body: nil, kind: nil, note: nil, media: [], reactions: [])
                 let isMe = b.sender.map { ServiceHandle.foldName($0) == meFold } ?? false
-                classify(b, senderLabel: b.sender, isMe: isMe, into: &p)
+                classify(b, senderLabel: b.sender, isMe: isMe, englishInstagramLines: service == .instagram && page.isJSON, into: &p)
                 if p.kind == "system", isMembershipLine(p.note) { g.membershipLines += 1 }
             }
         }
@@ -349,8 +399,7 @@ public enum MetaImporter {
         var labelOrder: [String] = []
         var participantNames: [String] = []
         for u in f.files {
-            let data = try Data(contentsOf: u, options: .alwaysMapped)
-            let page = MetaFileParser.parse(data: data)
+            let page = try loadPage(u)
             stats.files += 1
             if title.isEmpty { title = page.title.trimmingCharacters(in: .whitespacesAndNewlines) }
             let zone: MetaTime.Zone
@@ -367,11 +416,14 @@ public enum MetaImporter {
                     for n in list where !participantNames.contains(where: { ServiceHandle.foldName($0) == ServiceHandle.foldName(n) }) { participantNames.append(n) }
                 }
             }
+            for n in page.participants where !participantNames.contains(where: { ServiceHandle.foldName($0) == ServiceHandle.foldName(n) }) { participantNames.append(n) }
             pages.append((page, zone))
         }
 
         // People in the thread, never including me. A deactivated account's name ("Facebook user") is per-thread, not global.
-        let ext = f.externalID
+        // A separate account's folder ids are its own: kept apart from the owner's (a shared conversation's id is the same in both
+        // exports, and an id match would join the account's chat to the owner's thread), so they are stored as "<account>/<id>".
+        let ext = ctx.options.separateAccount.map { "\($0)/\(f.externalID)" } ?? f.externalID
         func person(_ name: String) -> ServiceHandle {
             let k = ServiceHandle.foldName(name)
             let placeholder = k == "facebook user" || k == "instagram user" || k == "unknown"
@@ -395,13 +447,13 @@ public enum MetaImporter {
         for (page, zone) in pages.reversed() {
             var local: [String: Int] = [:]
             for b in page.blocks.reversed() {
-                if b.timeText.isEmpty { continue }            // the participants line, "Mailbox thread", group-invite links: no time, no message
+                if !b.hasTime { continue }                    // the participants line, "Mailbox thread", group-invite links: no time, no message
                 stats.blocks += 1
-                guard let civil = MetaTime.parse(b.timeText), let ts = MetaTime.unixMs(civil, zone: zone) else { stats.badDate += 1; continue }
+                guard let ts = b.tsMs ?? MetaTime.parse(b.timeText).flatMap({ MetaTime.unixMs($0, zone: zone) }) else { stats.badDate += 1; continue }
                 let senderFold = b.sender.map { ServiceHandle.foldName($0) }
                 let isMe = senderFold == ctx.meFold
                 var p = Pending(tsMs: ts, senderFold: senderFold, isMe: isMe, body: nil, kind: nil, note: nil, media: b.media, reactions: b.reactions)
-                if let t = classify(b, senderLabel: b.sender, isMe: isMe, into: &p) { if t.fallback { stats.systemLinesFallback += 1 } else { stats.systemLinesTranslated += 1 } }
+                if let t = classify(b, senderLabel: b.sender, isMe: isMe, englishInstagramLines: service == .instagram && page.isJSON, into: &p) { if t.fallback { stats.systemLinesFallback += 1 } else { stats.systemLinesTranslated += 1 } }
                 if p.body == nil && p.kind == nil && p.media.isEmpty {
                     if !b.emojiImages.isEmpty {
                         p.kind = "system"
@@ -425,6 +477,8 @@ public enum MetaImporter {
         writer.groupKeySuffix = ext
         writer.groupExternalService = service.rawValue
         writer.forceGroup = isGroup
+        // A JSON page's exact time is up to a minute after an HTML copy's printed minute (Instagram prints minutes): look that far back.
+        if pages.contains(where: { $0.file.isJSON }) { writer.matchEarlierMs = 60_000 }
         var participantHandles = others.map { person($0.name) }
         // A group's lines with no sender name are another member than the labelled anonymous one: they keep a placeholder of their own
         // ("No name", scoped to the thread) instead of no sender. System lines stay without one. A one-to-one chat's stay unattributed.
@@ -486,7 +540,9 @@ public enum MetaImporter {
             let hidden = categories.first(where: { $0.origin == origin })?.hidden ?? false
             // an earlier import may have stored a group whose members all showed as one anonymous name as a one-to-one chat
             let group = wasGroup || isGroup
-            let newTitle = (oldTitle == nil && group && !title.isEmpty && !titleIsList && !isPlaceholderTitle(title)) ? title : oldTitle
+            var shown = title
+            if let account = ctx.options.separateAccount, !shown.isEmpty { shown += " (\(account))" }
+            let newTitle = (oldTitle == nil && group && !title.isEmpty && !titleIsList && !isPlaceholderTitle(title)) ? shown : oldTitle
             let up = try db.prepare("UPDATE thread SET service = ?, origin = ?, hidden = ?, external_id = COALESCE(external_id, ?), title = ?, is_group = ? WHERE id = ?")
             up.bind(1, service.rawValue).bind(2, origin).bind(3, hidden).bind(4, ext).bind(5, newTitle).bind(6, group).bind(7, tid)
             try up.run()
@@ -545,9 +601,10 @@ public enum MetaImporter {
 
     /// Decides what the block is: text, a placeholder marker for media or a link, a system line, a call or an unsent message.
     @discardableResult
-    static func classify(_ b: MetaBlock, senderLabel: String?, isMe: Bool = false, into p: inout Pending) -> InstagramSystemLines.Result? {
+    static func classify(_ b: MetaBlock, senderLabel: String?, isMe: Bool = false, englishInstagramLines: Bool = false, into p: inout Pending) -> InstagramSystemLines.Result? {
         var text = b.text
-        if let t = InstagramSystemLines.translate(text, actor: senderLabel, isMe: isMe) {
+        if let t = InstagramSystemLines.translate(text, actor: senderLabel, isMe: isMe)
+                    ?? (englishInstagramLines ? InstagramSystemLines.translateEnglish(text, actor: senderLabel, isMe: isMe) : nil) {
             p.kind = t.kind
             p.note = b.callDetail.map { t.note + " (" + $0 + ")" } ?? t.note
             return t

@@ -218,6 +218,9 @@ public final class ArchiveWriter {
     public var holdOnce = false
     /// When true, a content match must already have every attachment of the record (by hash, anywhere in its duplicate group).
     public var matchRequiresAttachments = false
+    /// How far before the record's time an existing row may be and still match (after it: 2 s). A source with exact times whose other
+    /// copies print only the minute (a Meta JSON export against an HTML one) widens it to the minute.
+    public var matchEarlierMs: Int64 = 2000
     /// The row `add` wrote last (nil when it held the record), and the existing row it held the record against.
     public private(set) var lastMessageID: Int64?
     public private(set) var lastHeldID: Int64?
@@ -314,7 +317,7 @@ public final class ArchiveWriter {
                 if !claimed.contains(group) { return (id, selByKey.optInt(1), false) }
             }
         }
-        selByTime.bind(1, thread).bind(2, rec.tsMs - 2000).bind(3, rec.tsMs + 2000).bind(4, rec.isFromMe).bind(5, sourceID)
+        selByTime.bind(1, thread).bind(2, rec.tsMs - matchEarlierMs).bind(3, rec.tsMs + 2000).bind(4, rec.isFromMe).bind(5, sourceID)
         defer { selByTime.reset() }
         var best: (id: Int64, canonical: Int64?, dt: Int64, exact: Bool, otherGuid: Bool)?
         while try selByTime.step() {

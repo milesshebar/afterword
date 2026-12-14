@@ -42,7 +42,7 @@ To make a real app bundle in `build/Afterword.app`, run `scripts/bundle.sh`. It 
 | iMessage / SMS (Mac) | a snapshot of `~/Library/Messages/chat.db` | `import` |
 | iPhone backups (iOS 5 to current) | an unencrypted Finder/iTunes backup folder, or a decrypted extract (`scripts/iphone-backup-stage.py`) | `import` |
 | Android SMS / MMS | SMS Backup & Restore `sms-*.xml` (streamed; gigabyte files are fine) | `import` |
-| Facebook Messenger, Instagram DMs | Meta "Download your information" HTML export | `import` |
+| Facebook Messenger, Instagram DMs | Meta "Download your information" export, HTML or JSON; `--separate-account <username>` for another account's export (a shared or project account: its messages stay its own) | `import` |
 | Facebook 2011 export | the old `html/messages.html` export (experimental, see below) | `fb-dyi-2011-import` |
 | Facebook / Instagram posts and comments | records written by `scripts/posts_read.py` | `posts-import` |
 | WhatsApp | `ChatStorage.sqlite` from an iPhone backup | `import` |
@@ -158,7 +158,7 @@ The archive is plain SQLite plus files, so anyone who can read the folder can re
 - Encrypted iPhone backups must be decrypted first (`scripts/iphone-backup-stage.py`).
 - The Facebook 2011 importer has been checked against one real export only, so it runs only with `--allow-unverified-file`; run it with `--dry-run` first and read its ledger. That export prints times with no zone: they are read in `--zone` (default this machine's zone). The one export checked matched a fixed offset (UTC-04:00, no daylight saving) better than its named zone, so compare dry runs with your zone's name and with its fixed offset. `scripts/posts_read.py fb2011` requires `--zone` for the same reason.
 - `posts-media` (attaching post photos from a media plan, optionally linked to a PhotoPrism library) expects a plan you build yourself; its columns are in `Sources/ArchiveCore/PostsMedia.swift`. The views show a post's stored photos and videos like a message's attachments (and a comment shows the photos of the post it is on); a photo linked to PhotoPrism rather than copied shows as a link to its page there once you give the library's address (`AFTERWORD_PHOTOPRISM_URL` for the web viewer, `defaults write <bundle id> photoprismURL <url>` or the same variable for the Mac app). Nothing is fetched from PhotoPrism.
-- Instagram exports print times with no zone; they are read as a fixed UTC-08:00, which matched every export checked.
+- Instagram HTML exports print times with no zone; they are read as a fixed UTC-08:00, which matched every export checked. JSON exports carry exact Unix times; a message both kinds of export hold is matched within the HTML copy's printed minute.
 - Transcription is not built in: voicemail and voice-memo transcripts are imported from JSON files you produce with any speech-to-text tool.
 - The Mac app is distributed as source only; there is no notarized build.
 

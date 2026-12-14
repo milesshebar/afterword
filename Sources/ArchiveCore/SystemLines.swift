@@ -50,6 +50,18 @@ public enum InstagramSystemLines {
         return ns.substring(with: m.range(at: 1))
     }
 
+    private static let reactedEnglish = regex(#"^Reacted (.+?) to your message$"#)
+
+    /// The same lines as an English JSON export writes them ("Liked a message", "Reacted ❤️ to your message"), mapped to the notes
+    /// `translate` gives the Burmese ones, so an export in either form stores the same rows. Nil for anything else.
+    public static func translateEnglish(_ raw: String, actor senderName: String?, isMe: Bool = false) -> Result? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let who = isMe ? "You" : (senderName ?? "Someone")
+        if text == "Liked a message" { return Result(kind: "system", note: "\(who) liked a message", fallback: false) }
+        if let emoji = capture(reactedEnglish, text) { return Result(kind: "system", note: "\(who) reacted \(emoji) to your message", fallback: false) }
+        return nil
+    }
+
     /// `actor`: who sent the line when the text names nobody ("You" for my own rows, the sender's name otherwise).
     /// Returns nil for text that is not a system line (no Myanmar script, or mostly something else).
     public static func translate(_ raw: String, actor senderName: String?, isMe: Bool = false) -> Result? {

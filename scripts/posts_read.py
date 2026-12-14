@@ -31,6 +31,7 @@ Usage (records go to stdout; nothing is ever written next to the input):
                     (an export whose header offset is not the one its times are printed in: --zone America/New_York --export fb-2026-a;
                     the importer keeps one time rule per export name)
   posts_read.py instagram [--me NAME] [--separate] [--origin LABEL] <account username> <export root holding your_instagram_activity/>
+                    (an HTML or a JSON export, told apart by its files; a JSON export's name is ig-<username>-json)
 
 --me NAME     the export owner's display name exactly as Facebook prints it ("<NAME> shared a link."); required for Facebook
 --account ID  the export's account as stored in the archive (default facebook:me)
@@ -43,7 +44,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fb_saved_pages as fsp  # noqa: E402
 
-READER = "posts_read.py 5"
+READER = "posts_read.py 6"
 ME = ""                     # the export owner's display name (--me)
 FB_ACCOUNT = "facebook:me"  # --account
 ZONE_2011 = None            # --zone for the 2011 export: a tzinfo
@@ -1066,6 +1067,173 @@ def read_instagram(root, origin, account, owner, separate=False):
     return head, out.recs
 
 
+def repair(s):
+    """Meta's JSON writes each UTF-8 byte of a string as one code point ("â\x80\x99" for "’"): undo that, leave real text alone."""
+    if not isinstance(s, str) or not s or any(ord(c) > 0xFF for c in s) or all(ord(c) < 0x80 for c in s):
+        return s
+    try:
+        return s.encode("latin-1").decode("utf-8")
+    except UnicodeDecodeError:
+        return s
+
+
+class JSONFile:
+    """One JSON file of an export: its parsed body and its entry in the header's files list."""
+
+    def __init__(self, path, origin, index):
+        self.path, self.index = path, index
+        with open(path, encoding="utf-8") as f:
+            self.data = json.load(f)
+        sha, size = sha256_file(path)
+        self.entry = {"path": path, "origin": origin, "sha256": sha, "bytes": size}
+
+    def items(self):
+        """The records: the file's list, or the one list a wrapper object holds ({"ig_stories": [...]})."""
+        d = self.data
+        if isinstance(d, list):
+            return d
+        if isinstance(d, dict):
+            lists = [v for v in d.values() if isinstance(v, list)]
+            return lists[0] if len(lists) == 1 else []
+        return []
+
+
+def _json_labels(item):
+    """A record printed as label/value pairs (posts.json, other_content.json, liked_posts.json): {label: value} and its media."""
+    labels, media = {}, []
+    for lv in item.get("label_values") or []:
+        if not isinstance(lv, dict):
+            continue
+        if lv.get("label") == "Media":
+            media += [m for m in lv.get("media") or [] if isinstance(m, dict)]
+        elif lv.get("label") and "value" in lv and lv["label"] not in labels:
+            labels[lv["label"]] = repair(lv["value"])
+    return labels, media
+
+
+def read_instagram_json(root, origin, account, owner, separate=False):
+    """An Instagram export made in JSON. Times are Unix seconds in the export: exact, no zone question. The same records as the HTML
+    reader: posts (posts_1.json, the list the HTML export prints; posts.json repeats it in another layout and is ledgered as a
+    repeat), archived posts, stories, reels, profile photos and other content as posts; his comments; likes, saved posts and story
+    sticker answers left out and counted. The export's name is ig-<owner>-json: its time rule differs from an HTML export's of the
+    same account, and the importer keeps one rule per export name (a post both exports have is held by its Instagram media id)."""
+    out = Out()
+    files = []
+    me_account = not separate
+    act = os.path.join(root, "your_instagram_activity")
+
+    def jf(rel):
+        p = os.path.join(act, rel)
+        if not os.path.exists(p):
+            return None
+        f = JSONFile(p, f"{origin}/your_instagram_activity/{rel}" if origin else p, len(files))
+        files.append(f.entry)
+        return f
+
+    def skip(f, i, what, reason, **kw):
+        out.add({"rid": f"f{f.index}:{i}", "file": f.index, "type": "skip", "what": what, "reason": reason, **kw})
+
+    def ms(v):
+        return int(v) * 1000 if isinstance(v, (int, float)) and v > 0 else None
+
+    author = {"author": None, "by_me": True} if me_account else {"author": owner, "by_me": False}
+
+    def post(f, i, kind, media, t, body, place=None, tagged=None):
+        paths = [m.get("uri") for m in media if m.get("uri")]
+        ids = [m.group(1) for m in (MEDIA_ID.search(x) for x in paths) if m]
+        if not t:
+            skip(f, i, kind, "no-time")
+            return
+        if not paths and not body:
+            skip(f, i, kind, "empty-record", ts_ms=t)
+            return
+        out.add({"rid": f"f{f.index}:{i}", "file": f.index, "type": "post", "kind": kind, **author, "author_ns": "ig-user",
+                 "target": None, "target_ns": "ig-user", "target_text": None, "ts_ms": t, "precision": "second", "basis": "posted",
+                 "body": body, "context": f"tagged: {tagged}" if tagged else None, "link": None, "place": place,
+                 "external_id": ids[0] if ids else None, "media": paths,
+                 "dkey": f"ig|{account}|{kind}|{t}|{ids[0] if ids else text_hash(body)}"})
+
+    def media_post(f, i, kind, it):
+        """A record with a media list (posts_1.json, archived posts) or a single medium (stories, reels, profile photos)."""
+        media = [m for m in it.get("media") or [] if isinstance(m, dict)] if "media" in it else [it]
+        first = media[0] if media else {}
+        t = ms(it.get("creation_timestamp")) or ms(first.get("creation_timestamp"))
+        body = (repair(it.get("title") or "") or repair(first.get("title") or "")).strip() or None
+        post(f, i, kind, media, t, body)
+
+    posts_1 = jf("media/posts_1.json") or jf("content/posts_1.json")
+    for i, it in enumerate(posts_1.items() if posts_1 else []):
+        media_post(posts_1, i, "post", it)
+    other_posts = jf("media/posts.json") or jf("content/posts.json")
+    for i, it in enumerate(other_posts.items() if other_posts else []):
+        if posts_1:
+            skip(other_posts, i, "post", "repeat-in-export", ts_ms=ms(it.get("timestamp")),
+                 note="posts.json prints the posts of posts_1.json again, in another layout")
+            continue
+        labels, media = _json_labels(it)
+        place = f"{labels['Latitude']}, {labels['Longitude']}" if labels.get("Latitude") and labels.get("Longitude") else None
+        post(other_posts, i, "post", media, ms(it.get("timestamp")), (labels.get("Caption") or "").strip() or None, place, labels.get("Tagged users"))
+    for rels, kind in ((("media/archived_posts.json", "content/archived_posts.json"), "archived-post"),
+                       (("media/stories.json", "content/stories.json"), "story"), (("media/reels.json", "content/reels.json"), "reel"),
+                       (("media/profile_photos.json", "content/profile_photos.json"), "profile-photo")):
+        f = next((x for x in (jf(r) for r in rels) if x is not None), None)
+        for i, it in enumerate(f.items() if f else []):
+            media_post(f, i, kind, it)
+    # other_content.json also lists media printed above (the profile photo): one already read is a repeat, never a second post
+    seen_ids = {r["external_id"] for r in out.recs if r["type"] == "post" and r.get("external_id")}
+    oc = jf("media/other_content.json")
+    for i, it in enumerate(oc.items() if oc else []):
+        labels, media = _json_labels(it)
+        media = [m for m in media if m.get("uri")]
+        ids = [m.group(1) for m in (MEDIA_ID.search(x["uri"]) for x in media) if m]
+        if ids and ids[0] in seen_ids:
+            skip(oc, i, "other-content", "repeat-in-export", ts_ms=ms(it.get("timestamp")),
+                 note=f"the media {ids[0]} is already a record of this export")
+            continue
+        post(oc, i, "other-content", media, ms(it.get("timestamp")), (labels.get("Caption") or "").strip() or None)
+    for rel in ("comments/post_comments_1.json", "comments/reels_comments.json"):
+        f = jf(rel)
+        for i, it in enumerate(f.items() if f else []):
+            sm = it.get("string_map_data") or {}
+            t = ms((sm.get("Time") or {}).get("timestamp"))
+            body = repair((sm.get("Comment") or {}).get("value") or "").strip() or None
+            owner_name = repair((sm.get("Media Owner") or {}).get("value") or "").strip() or None
+            if not t:
+                skip(f, i, "comment", "no-time")
+                continue
+            if not body:
+                skip(f, i, "comment", "empty-record", ts_ms=t)
+                continue
+            on_me = bool(owner_name) and owner_name.lower() == owner.lower()
+            out.add({"rid": f"f{f.index}:{i}", "file": f.index, "type": "comment", "parent": None, "reply": False, **author,
+                     "author_ns": "ig-user", "on": None if (on_me and me_account) else owner_name, "on_ns": "ig-user",
+                     "on_me": bool(on_me and me_account), "ts_ms": t, "precision": "second", "body": body,
+                     "context": ("on his own post" if on_me else None) if me_account else None,
+                     "dkey": f"ig|{account}|comment|{t}|{text_hash(body)}|{(owner_name or '').lower()}"})
+    for rel, what, reason in (("likes/liked_posts.json", "like", "likes-left-out"), ("likes/liked_comments.json", "like", "likes-left-out"),
+                              ("saved/saved_posts.json", "saved-post", "saved-posts-left-out")):
+        f = jf(rel)
+        for i, it in enumerate(f.items() if f else []):
+            t = ms(it.get("timestamp")) if isinstance(it, dict) else None
+            if t is None and isinstance(it, dict):
+                t = next((ms(v.get("timestamp")) for v in (it.get("string_list_data") or []) if isinstance(v, dict) and v.get("timestamp")), None)
+            skip(f, i, what, reason, ts_ms=t)
+    for p in sorted(glob.glob(os.path.join(act, "story_sticker_interactions", "*.json"))):
+        f = jf(os.path.relpath(p, act))
+        for i, _ in enumerate(f.items()):
+            skip(f, i, "story-sticker", "story-sticker-left-out")
+    head = {"export": f"ig-{owner}-json", "platform": "instagram", "account": account, "me": ME,
+            "time_rule": "Unix seconds in the export (JSON)", "reader": READER, "files": files}
+    return head, out.recs
+
+
+def is_json_export(root):
+    """An Instagram export made in JSON: its activity folder holds .json files and no .html ones."""
+    act = os.path.join(root, "your_instagram_activity")
+    names = [n for _, _, fs in os.walk(act) for n in fs]
+    return any(n.endswith(".json") for n in names) and not any(n.endswith(".html") for n in names)
+
+
 def annotate_near_matches(recs):
     """Records written as two that look alike (same author, same printed minute, same text with whitespace removed) get a
     `near_match` note naming the others and why both are kept, so the ledger carries it (manager, gate 1: ledgered as near-matches)."""
@@ -1145,7 +1313,8 @@ def main(argv):
     elif cmd == "fb2025" and len(args) == 1:
         head, recs = read_fb2025(args[0], origins.get(""), zone, export)
     elif cmd == "instagram" and len(args) == 2:
-        head, recs = read_instagram(args[1], origins.get(""), f"instagram:{args[0]}", args[0], separate)
+        read = read_instagram_json if is_json_export(args[1]) else read_instagram
+        head, recs = read(args[1], origins.get(""), f"instagram:{args[0]}", args[0], separate)
     else:
         print(__doc__)
         return 2

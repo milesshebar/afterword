@@ -232,8 +232,7 @@ public enum InstagramUsernames {
             var labels: [String: String] = [:], labelOrder: [String] = [], participantNames: [String] = []
             var owners: [String] = []
             for u in f.files {
-                guard let data = try? Data(contentsOf: u, options: .alwaysMapped) else { continue }
-                let page = MetaFileParser.parse(data: data)
+                guard let page = try? MetaImporter.loadPage(u) else { continue }
                 if title.isEmpty { title = page.title.trimmingCharacters(in: .whitespacesAndNewlines) }
                 for b in page.blocks {
                     if let s = b.sender {
