@@ -3,7 +3,7 @@ import ArchiveCore
 
 extension ServiceKey {
     var shortLabel: String {
-        switch self { case .imessage: return "iMsg"; case .sms: return "SMS"; case .messenger: return "FB"; case .instagram: return "IG"; case .groupme: return "GM"; case .skype: return "SK"; case .whatsapp: return "WA"; case .snapchat: return "SC"; case .aim: return "AIM"; case .telegram: return "TG"; case .slack: return "SL"; case .gchat: return "GC" }
+        switch self { case .imessage: return "iMsg"; case .sms: return "SMS"; case .messenger: return "FB"; case .instagram: return "IG"; case .groupme: return "GM"; case .skype: return "SK"; case .whatsapp: return "WA"; case .snapchat: return "SC"; case .aim: return "AIM"; case .telegram: return "TG"; case .slack: return "SL"; case .gchat: return "GC"; case .x: return "X" }
     }
     var tint: Color {
         switch self {
@@ -19,6 +19,7 @@ extension ServiceKey {
         case .telegram: return Color(red: 0.16, green: 0.63, blue: 0.85)
         case .slack: return Color(red: 0.38, green: 0.12, blue: 0.41)
         case .gchat: return Color(red: 0.0, green: 0.53, blue: 0.40)
+        case .x: return Color(red: 0.45, green: 0.47, blue: 0.50)
         }
     }
 }

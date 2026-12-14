@@ -68,6 +68,10 @@ commands:
                                         Google Chat Takeout (Groups/*/messages.json), add-only, service gchat; attached files go to the
                                         media store (not with --dry-run); a message both exports carry is held by the duplicate rule (one for one; a
                                         message with files only by a row that has them all).
+  x-import [--dry-run] [--allow-incomplete] [--origin <label>] [--ledger <file.tsv>] <unzipped X archive, or its data folder>   X (Twitter) direct
+                                        messages and group DMs, add-only, service x: 1:1s by the other account id, groups as group threads; photos
+                                        and videos go to the media store (not with --dry-run); names from the screen names your own tweets mention.
+                                        Writes nothing when a conversation is unreadable or not yours, or an event is of an unknown kind, unless --allow-incomplete.
   notes-import [--label <name>] [--origin <where the file lives>] <NoteStore.sqlite or extracted/notes, or a Mac's NotesV7.storedata snapshot>   Notes (text bodies) into the
                                         additive note table; private, counts only (NotesV7: add-only, held by uid, title+created or text)
   fb-dyi-2011-import [--dry-run] [--zone <IANA|UTC±hh:mm>] [--origin <label>] [--me <name>] [--ledger <file.tsv>] [--allow-unverified-file] <export root>
@@ -818,6 +822,34 @@ do {
         """)
         if !r.inferred.isEmpty { print("  of \"you\", taken from the export (not named by you): \(r.inferred.joined(separator: ", "))") }
         if r.status == .dryRun, s.incomplete { print("  INCOMPLETE: a real run would write nothing without --allow-incomplete (check --me first)") }
+
+    case "x-import":
+        let dry = args.contains("--dry-run"); args.removeAll { $0 == "--dry-run" }
+        let allowIncomplete = args.contains("--allow-incomplete"); args.removeAll { $0 == "--allow-incomplete" }
+        var origin: String?, ledger: URL?
+        for flag in ["--origin", "--ledger"] {
+            if let i = args.firstIndex(of: flag) {
+                guard i + 1 < args.count else { eprint("\(flag) needs a value"); exit(2) }
+                if flag == "--origin" { origin = args[i + 1] } else { ledger = URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath) }
+                args.removeSubrange(i...(i + 1))
+            }
+        }
+        guard args.count == 1 else { eprint("usage: archivectl x-import [--dry-run] [--allow-incomplete] [--origin <label>] [--ledger <file.tsv>] <unzipped X archive>"); exit(2) }
+        let input = URL(fileURLWithPath: (args[0] as NSString).expandingTildeInPath)
+        let scratch = dry ? try Schema.openScratchCopy(of: root) : nil
+        defer { scratch?.discard() }
+        let db = try scratch?.db ?? Schema.openArchive(root: root)
+        let r = try XImporter.importArchive(at: input, into: db, root: root, origin: origin, dryRun: dry, ledger: ledger, allowIncomplete: allowIncomplete)
+        let s = r.stats
+        if r.status == .alreadyImported { print("this archive was already imported (source \(r.sourceID)), skipped"); break }
+        func day(_ ms: Int64?) -> String { ms.map { String(XImporter.iso($0).prefix(10)) } ?? "-" }
+        print("""
+        X archive\(r.status == .dryRun ? " (DRY RUN, nothing written)" : ""): \(s.conversations) direct and \(s.groups) group conversations (\(s.unreadable) unreadable), \(s.messages) events; you = \(r.owner)\(r.ownerName.map { " (@\($0))" } ?? "")
+          new \(s.inserted) (\(s.system) group events) in \(s.threadsNew) new threads, \(s.people) people (\(s.named) with a screen name), \(day(s.firstTsMs)) -> \(day(s.lastTsMs))   reactions \(s.reactions)   edited \(s.edited)
+          files \(s.attachments) (\(s.mediaNewFiles) new, \(fmtBytes(Int64(s.mediaNewBytes))); \(s.attachmentsMissing) not in the export)   held (already in the archive) \(s.heldMatches)
+          left out: empty \(s.leftOutEmpty)   not yours \(s.leftOutNotMine)   unknown events \(s.leftOutUnknown)   no date \(s.leftOutNoDate)
+        """)
+        if r.status == .dryRun, s.incomplete { print("  INCOMPLETE: a real run would write nothing without --allow-incomplete") }
 
     case "fb-dyi-2011-import":
         let dry = args.contains("--dry-run"); args.removeAll { $0 == "--dry-run" }

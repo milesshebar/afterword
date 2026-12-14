@@ -12,6 +12,7 @@ public enum HandleKind: String, Sendable {
     case telegramUser = "telegram-user"      // Telegram: the account's numeric user id (names change)
     case slackUser = "slack-user"            // Slack: workspace id + the member's user id (names change; ids are per workspace)
     case gchatUser = "gchat-user"            // Google Talk / Hangouts / Google Chat: the account's address (`gchat:<address>`), never a plain email handle
+    case xUser = "x-user"                    // X (Twitter): the account's numeric id (`x:<id>`; screen names change)
 }
 
 public struct NormalizedHandle: Hashable, Sendable {
@@ -119,6 +120,12 @@ public struct ServiceHandle: Hashable, Sendable {
     public static func gchat(address: String) -> ServiceHandle {
         let a = address.trimmingCharacters(in: .whitespaces).lowercased()
         return ServiceHandle(kind: .gchatUser, normalized: "gchat:" + a, raw: a)
+    }
+
+    /// X (Twitter) people are identified by their numeric account id (`x:<id>`); the raw spelling is `@<screen name>` when the
+    /// export gives one, else `X user <id>` (a bare number would read as a phone number).
+    public static func x(userID: String, screenName: String?) -> ServiceHandle {
+        ServiceHandle(kind: .xUser, normalized: "x:" + userID, raw: screenName.map { "@" + $0 } ?? "X user " + userID)
     }
 
     /// WhatsApp people are identified by the user part of their JID (`wa:<number>`); `name` is the name WhatsApp shows.

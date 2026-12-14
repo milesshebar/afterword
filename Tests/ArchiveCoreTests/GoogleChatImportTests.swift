@@ -528,6 +528,6 @@ enum GChatFixtures {
         #expect(GoogleChatImporter.takeoutDate("Saturday, February 3, 2001 at 4:05:06\u{202F}AM UTC") == 981_173_106_000)
         #expect(ServiceKey.of(messageService: "gchat") == .gchat && ServiceKey.gchat.label == "Google Chat")
         #expect(ServiceHandle.gchat(address: " Bob@Example.org ").normalized == "gchat:bob@example.org")
-        #expect(HandleKind(rawValue: "gchat-user") == .gchatUser && ServiceKey.allCases.sorted().last == .gchat)
+        #expect(HandleKind(rawValue: "gchat-user") == .gchatUser && ServiceKey.allCases.sorted().contains(.gchat))
     }
 }
