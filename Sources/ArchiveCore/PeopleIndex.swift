@@ -31,6 +31,7 @@ public struct PersonHandle: Sendable, Hashable, Identifiable {
         if kind == HandleKind.gchatUser.rawValue { return .gchat }
         if kind == HandleKind.xUser.rawValue { return .x }
         if kind == HandleKind.hingeMatch.rawValue { return .hinge }
+        if kind == HandleKind.ircUser.rawValue { return .irc }
         return nil
     }
 }

@@ -6,7 +6,7 @@ Years of conversations are scattered across services, some still running and som
 
 ## What it does
 
-- **Reads the services that died, not just the living ones.** Besides iPhone backups (back to iOS 5), the Mac's own Messages database, Android SMS exports and Meta's Messenger and Instagram exports, it reads formats few tools touch: iChat and AIM transcripts, Skype 5's `main.db`, Telegram for macOS, the Slack desktop app's cached state (no export needed), Snapchat and GroupMe exports, WhatsApp's iPhone database and the 2011-era Facebook download.
+- **Reads the services that died, not just the living ones.** Besides iPhone backups (back to iOS 5), the Mac's own Messages database, Android SMS exports and Meta's Messenger and Instagram exports, it reads formats few tools touch: iChat and AIM transcripts, Skype 5's `main.db`, Telegram for macOS, the Textual IRC client's scrollback, the Slack desktop app's cached state (no export needed), Snapchat and GroupMe exports, WhatsApp's iPhone database and the 2011-era Facebook download.
 - **One person, one timeline.** Phone numbers, email addresses, Messenger names, Instagram users and Slack accounts are matched into people automatically and cautiously. A small review page suggests further merges, and every correction is yours and can be undone.
 - **More than texts.** Call logs, voicemails and voice memos (with transcripts you make with any speech-to-text tool), voice messages, Facebook and Instagram posts and comments, Apple Notes and Calendar events sit beside the messages. Last.fm listening history can be imported too (stored, not yet shown).
 - **Two ways to read it.** A native SwiftUI Mac app, and a read-only web viewer (`archivectl serve-web`) that also works in a phone's browser. Both search messages, posts and recording transcripts, show photos and play voicemails and voice memos; the web viewer also plays video inline.
@@ -51,6 +51,7 @@ To make a real app bundle in `build/Afterword.app`, run `scripts/bundle.sh`. It 
 | Skype | a Skype 5 for Mac `main.db` | `import` |
 | iChat / AIM | saved `.ichat` transcripts | `ichat-import` |
 | Telegram | Telegram for macOS `postbox/db/db_sqlite` (unencrypted, older versions) | `telegram-import` |
+| IRC (Textual) | Textual's scrollback `logControllerHistoricLog_*.sqlite` (with its `-wal`) plus its settings plist, which names the channels | `irc-textual-import --settings <plist>` |
 | Slack | the desktop app's `IndexedDB` folder (and its cache for files) | `slack-import`, `slack-files-*` |
 | Google Chat (Talk, Hangouts) | Google Takeout: Gmail's `Chat.mbox` and the `Google Chat` folder | `gchat-mbox-import --me <your address>`, `google-chat-import` |
 | X (Twitter) direct messages | the unzipped "Download an archive of your data" folder (`data/direct-messages*.js` and the DM media folders) | `x-import` |
@@ -203,7 +204,7 @@ scripts/              helpers and their tests
 
 ## Not affiliated
 
-This project is not affiliated with, endorsed by or sponsored by Apple, Meta, WhatsApp, Slack, Microsoft (Skype), Telegram, GroupMe, Snap, Last.fm or any other service whose data it reads. Their names are used only to say which formats it reads.
+This project is not affiliated with, endorsed by or sponsored by Apple, Meta, WhatsApp, Slack, Microsoft (Skype), Telegram, Textual (Codeux), GroupMe, Snap, Last.fm or any other service whose data it reads. Their names are used only to say which formats it reads.
 
 ## License
 

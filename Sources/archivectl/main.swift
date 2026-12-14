@@ -52,6 +52,10 @@ commands:
                                         calendar_event table (a Mac cache: add-only, an event whose uid the table has is held)
   telegram-import --chat <ns:id>... [--origin <label>] [--hold <file>] [--ledger <file>] <db_sqlite>   Telegram for macOS (Postbox) chats, add-only:
                                         one thread per chosen chat; every row of the store gets a ledger line
+  irc-textual-import --settings <Textual settings .plist>... [--me <nick>]... [--dry-run] [--origin <label>] [--hold <file>] [--ledger <file>] <logControllerHistoricLog_*.sqlite>
+                                        Textual's IRC scrollback (its -wal beside it is read too), add-only: one thread per network + channel the
+                                        settings name (service irc); consoles, private queries, server lines and lines that look like a password
+                                        or key are left out and counted. --me names your nicks only to check Textual's own marks. Mac only
   slack-import [--origin <label>] [--hold <file>] [--workspace <team id>]... [--ledger <file>] <IndexedDB folder>   Slack desktop's cached state
                                         (Redux saves, 2020 on), add-only: one thread per conversation, each message by its own ts; every
                                         message gets a ledger line. --workspace names the workspaces to import (default: every one)
@@ -689,6 +693,50 @@ do {
           new \(s.inserted): text \(s.text), system lines \(s.system), media without its file \(s.mediaWithoutFile), forwarded \(s.forwarded); empty left out \(s.empty)
           held (matches a row) \(s.heldMatches)   already there by key \(s.heldKnown)   left out by --hold \(s.heldByList)   threads \(s.threads)   people \(s.people)
         """)
+
+    case "irc-textual-import":
+        let dry = args.contains("--dry-run"); args.removeAll { $0 == "--dry-run" }
+        var origin: String?, ledger: URL?, settings: [URL] = [], me = Set<String>()
+        var holdKeys = Set<String>()
+        while let i = args.firstIndex(of: "--settings") {
+            guard i + 1 < args.count else { eprint("--settings needs Textual's settings plist"); exit(2) }
+            settings.append(URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath)); args.removeSubrange(i...(i + 1))
+        }
+        while let i = args.firstIndex(of: "--me") {
+            guard i + 1 < args.count else { eprint("--me needs a nick"); exit(2) }
+            me.insert(args[i + 1]); args.removeSubrange(i...(i + 1))
+        }
+        for flag in ["--origin", "--ledger", "--hold"] {
+            if let i = args.firstIndex(of: flag) {
+                guard i + 1 < args.count else { eprint("\(flag) needs a value"); exit(2) }
+                let v = args[i + 1]
+                if flag == "--origin" { origin = v } else if flag == "--ledger" { ledger = URL(fileURLWithPath: (v as NSString).expandingTildeInPath) }
+                else {
+                    for l in try String(contentsOfFile: (v as NSString).expandingTildeInPath, encoding: .utf8).split(whereSeparator: \.isNewline) {
+                        let g = l.trimmingCharacters(in: .whitespaces); if !g.isEmpty && !g.hasPrefix("#") { holdKeys.insert(g) }
+                    }
+                }
+                args.removeSubrange(i...(i + 1))
+            }
+        }
+        guard args.count == 1, !settings.isEmpty else { eprint("usage: archivectl irc-textual-import --settings <plist>... [--me <nick>]... [--dry-run] [--origin <label>] [--hold <file>] [--ledger <file>] <logControllerHistoricLog_*.sqlite>"); exit(2) }
+        let scratch = dry ? try Schema.openScratchCopy(of: root) : nil
+        defer { scratch?.discard() }
+        let db = try scratch?.db ?? Schema.openArchive(root: root)
+        let r = try TextualLogImporter.importLog(at: URL(fileURLWithPath: (args[0] as NSString).expandingTildeInPath), settings: settings, ownNicks: me,
+                                                 into: db, origin: origin, holdKeys: holdKeys, dryRun: dry, ledger: ledger)
+        let s = r.stats
+        if r.status == .alreadyImported { print("this Textual log was already imported (source \(r.sourceID)), skipped"); break }
+        func day(_ ms: Int64?) -> String { ms.map { String(ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double($0) / 1000)).prefix(10)) } ?? "-" }
+        print("""
+        Textual IRC log\(r.status == .dryRun ? " (DRY RUN, nothing written)" : ""): \(s.lines) lines (\(s.unreadable) unreadable)
+          new \(s.inserted) (\(s.fromMe) yours, \(s.actions) actions) in \(s.channels) channels, \(s.people) people, \(day(s.firstTsMs)) -> \(day(s.lastTsMs))
+          held (matches a row) \(s.heldMatches)   already there by key \(s.heldKnown)   left out by --hold \(s.heldByList)
+          left out: consoles and private queries \(s.leftOutNotChannel)   not a message \(s.leftOutNotMessage)   empty \(s.leftOutEmpty)   no nick \(s.leftOutNoNick)
+          left out as possible credentials: \(s.leftOutCredential.isEmpty ? "none" : s.leftOutCredential.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
+        """)
+        if !me.isEmpty { print("  lines by your nicks that Textual did not mark as yours: \(s.ownNickNotMarked)") }
+        for c in r.channels { print("  \(c.network) \(c.channel): \(c.messages)") }
 
     case "slack-files-plan":
         guard args.count == 3 else { eprint("usage: archivectl slack-files-plan <Slack Cache entries folder> <Slack IndexedDB folder> <plan.tsv>"); exit(2) }

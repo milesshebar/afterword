@@ -11,6 +11,7 @@ public enum HandleKind: String, Sendable {
     case aimUser = "aim-user"                // AIM (iChat transcripts, 2011-12): the screen name, or the email address used as one
     case telegramUser = "telegram-user"      // Telegram: the account's numeric user id (names change)
     case slackUser = "slack-user"            // Slack: workspace id + the member's user id (names change; ids are per workspace)
+    case ircUser = "irc-user"                // IRC: network + nick (`irc:<network>:<nick>`); a nick belongs to one network
     case gchatUser = "gchat-user"            // Google Talk / Hangouts / Google Chat: the account's address (`gchat:<address>`), never a plain email handle
     case xUser = "x-user"                    // X (Twitter): the account's numeric id (`x:<id>`; screen names change)
     case hingeMatch = "hinge-match"          // Hinge: a match, keyed by the instant of its first message (the export gives no name or stable id)
@@ -115,6 +116,13 @@ public struct ServiceHandle: Hashable, Sendable {
     public static func aim(screenName: String) -> ServiceHandle {
         ServiceHandle(kind: .aimUser, normalized: "aim:" + screenName.lowercased().filter { $0 != " " }, raw: screenName)
     }
+
+    /// IRC people are identified by network and nick (`irc:<network>:<nick>`, both lowercased; the network is the client's own
+    /// name for the connection, spaces removed): a nick is only one person on one network, and IRC compares nicks case-insensitively.
+    public static func irc(network: String, nick: String) -> ServiceHandle {
+        ServiceHandle(kind: .ircUser, normalized: "irc:" + ircNetworkKey(network) + ":" + nick.lowercased(), raw: nick)
+    }
+    public static func ircNetworkKey(_ network: String) -> String { network.lowercased().filter { !$0.isWhitespace } }
 
     /// Google Talk / Hangouts / Google Chat people are identified by their account address (`gchat:<address>`, lowercased): a Gmail
     /// address, another domain's, or a Hangouts-era Google+ id (`…@public.talk.google.com`). Kept apart from email handles on purpose.
