@@ -220,9 +220,16 @@ public enum TextualLogImporter {
                     stats.lines += 1
                     let ch = channelOf[r.view]
                     func log(_ decision: String, ts: Int64? = nil, fromMe: Bool? = nil, written: Int64? = nil, thread: Int64? = nil) {
-                        out.append([r.view, ch?.network ?? "", ch?.name ?? "", r.uid, ts.map(String.init) ?? "",
-                                    ts.map { iso.string(from: Date(timeIntervalSince1970: Double($0) / 1000)) } ?? "",
-                                    fromMe.map { $0 ? "out" : "in" } ?? "", decision, written.map(String.init) ?? "", thread.map(String.init) ?? ""].joined(separator: "\t"))
+                        // Each cell typed on its own: as one literal this is too much for the Linux type checker.
+                        let network: String = ch?.network ?? ""
+                        let name: String = ch?.name ?? ""
+                        let number: String = ts.map { String($0) } ?? ""
+                        let time: String = ts.map { iso.string(from: Date(timeIntervalSince1970: Double($0) / 1000)) } ?? ""
+                        let direction: String = fromMe.map { $0 ? "out" : "in" } ?? ""
+                        let writtenCell: String = written.map { String($0) } ?? ""
+                        let threadCell: String = thread.map { String($0) } ?? ""
+                        let cells: [String] = [r.view, network, name, r.uid, number, time, direction, decision, writtenCell, threadCell]
+                        out.append(cells.joined(separator: "\t"))
                     }
                     guard let data = r.data, let line = try? readLine(data) else { stats.unreadable += 1; log("left-out-unreadable"); continue }
                     let ts = Int64(((line.receivedAt?.timeIntervalSince1970 ?? r.created) * 1000).rounded())

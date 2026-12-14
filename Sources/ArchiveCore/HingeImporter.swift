@@ -179,7 +179,9 @@ public enum HingeImporter {
         if fm.fileExists(atPath: voiceURL.path) {
             for (i, r) in try table(voiceURL).enumerated() {
                 let url = r["file_url"] ?? ""
-                let name = (url.split(separator: "?").first.map(String.init) ?? url).split(separator: "/").last.map(String.init) ?? url
+                // In steps: as one expression this is slow for the type checker.
+                let path: String = url.split(separator: "?").first.map { String($0) } ?? url
+                let name: String = path.split(separator: "/").last.map { String($0) } ?? url
                 voice.append(Row(match: r["match_id"] ?? "", ts: date(r["timestamp"]), action: (r["action"] ?? "").lowercased(),
                                  text: "", quote: r["has_quote"]?.lowercased() == "true", voiceFile: name, line: i + 2))
             }

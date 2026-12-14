@@ -287,8 +287,14 @@ public enum XImporter {
                         let skey = keyPrefix + c.id + ":" + (ev.id.isEmpty ? "event\(n)" : ev.id)
                         var outgoing = false
                         func log(_ decision: String, archive: Int64? = nil, thread: Int64? = nil, written: Int64? = nil) {
-                            let cells: [String] = [c.id, skey, ev.ts.map { String($0) } ?? "", ev.ts.map { iso($0) } ?? "", outgoing ? "out" : "in", decision,
-                                                   archive.map { String($0) } ?? "", thread.map { String($0) } ?? "", written.map { String($0) } ?? ""]
+                            // Each cell typed on its own: as one literal this is too much for the Linux type checker.
+                            let number: String = ev.ts.map { String($0) } ?? ""
+                            let time: String = ev.ts.map { iso($0) } ?? ""
+                            let direction: String = outgoing ? "out" : "in"
+                            let archiveCell: String = archive.map { String($0) } ?? ""
+                            let threadCell: String = thread.map { String($0) } ?? ""
+                            let writtenCell: String = written.map { String($0) } ?? ""
+                            let cells: [String] = [c.id, skey, number, time, direction, decision, archiveCell, threadCell, writtenCell]
                             out.append(cells.joined(separator: "\t"))
                         }
                         guard let ts = ev.ts else { stats.leftOutNoDate += 1; log("left-out-no-date"); continue }
