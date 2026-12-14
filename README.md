@@ -52,7 +52,7 @@ To make a real app bundle in `build/Afterword.app`, run `scripts/bundle.sh`. It 
 | iChat / AIM | saved `.ichat` transcripts | `ichat-import` |
 | Telegram | Telegram for macOS `postbox/db/db_sqlite` (unencrypted, older versions) | `telegram-import` |
 | IRC (Textual) | Textual's scrollback `logControllerHistoricLog_*.sqlite` (with its `-wal`) plus its settings plist, which names the channels | `irc-textual-import --settings <plist>` |
-| Slack | the desktop app's `IndexedDB` folder (and its cache for files) | `slack-import`, `slack-files-*` |
+| Slack | the desktop app's `IndexedDB` folder (and its cache for files); a workspace export (unzipped) | `slack-import`, `slack-files-*`; `slack-export-import` |
 | Google Chat (Talk, Hangouts) | Google Takeout: Gmail's `Chat.mbox` and the `Google Chat` folder | `gchat-mbox-import --me <your address>`, `google-chat-import` |
 | X (Twitter) direct messages | the unzipped "Download an archive of your data" folder (`data/direct-messages*.js` and the DM media folders) | `x-import` |
 | Hinge (your side of each chat; matches are unnamed in the export) | "Download My Data", unzipped (`chat_message/`, `chat_voice_note/`) | `hinge-import` |

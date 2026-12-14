@@ -11,6 +11,9 @@ public struct SlackImportStats: Codable, Equatable, Sendable {
     public var threads = 0, people = 0
     /// Saves of a workspace left out by `--workspace` (nil in stats stored before that flag existed).
     public var savesOtherWorkspace: Int?
+    /// A workspace export (`SlackExportImporter`): messages already held whose text (whitespace collapsed) is not the export's
+    /// (nil from the desktop cache, which does not compare).
+    public var heldTextDiffers: Int?
     public init() {}
 }
 
@@ -152,17 +155,28 @@ public enum SlackCacheImporter {
     }
 
     /// What the note says of one file of a message (the cache keeps metadata, not the file). `SlackCachedFiles` rewrites exactly
-    /// this text when it attaches a copy found in Slack's HTTP cache.
-    public static func fileNote(_ fo: [String: V8Value]?, id: String) -> String {
+    /// this text when it attaches a copy found in Slack's HTTP cache. `keeper`: what holds the message (a workspace export says so).
+    public static func fileNote(_ fo: [String: V8Value]?, id: String, keeper: String = "the Slack cache") -> String {
         guard let fo else { return "a file (\(id)) not attached" }
         if fo["mode"]?.text == "tombstone" || fo["is_tombstoned"]?.bool == true { return "a file since deleted from Slack" }
         let title = fo["title"]?.text ?? fo["name"]?.text ?? id
         let type = fo["pretty_type"]?.text ?? fo["filetype"]?.text ?? "file"
         if fo["is_external"]?.bool == true, let url = fo["external_url"]?.text ?? fo["url_private"]?.text {
-            return "a link to \(type) “\(title)” on \(fo["external_type"]?.text.map { $0 == "app" ? "an outside service" : $0 } ?? "an outside service"): \(url)"
+            return "a link to \(type) “\(title)” on \(fo["external_type"]?.text.map { $0 == "app" ? "an outside service" : $0 } ?? "an outside service"): \(withoutToken(url))"
         }
-        return "\(type) “\(title)” not attached (the Slack cache keeps no copy)"
+        return "\(type) “\(title)” not attached (\(keeper) keeps no copy)"
     }
+
+    /// An address without the access token Slack appends to a file's address in an export (`?t=xoxe-…`): a credential, never kept.
+    public static func withoutToken(_ url: String) -> String {
+        guard var c = URLComponents(string: url), let items = c.queryItems, items.contains(where: { $0.name == "t" && ($0.value ?? "").hasPrefix("xox") }) else { return url }
+        let kept = items.filter { !($0.name == "t" && ($0.value ?? "").hasPrefix("xox")) }
+        c.queryItems = kept.isEmpty ? nil : kept
+        return c.string ?? url
+    }
+
+    /// Text compared as people read it: runs of whitespace (spaces, newlines) as one space, none at either end.
+    public static func collapsed(_ s: String) -> String { s.split(whereSeparator: \.isWhitespace).joined(separator: " ") }
 
     /// A ts ("1600000000.012300") as Unix milliseconds, read as decimal digits (no floating point).
     public static func tsMs(_ ts: String) -> Int64? {
@@ -284,15 +298,7 @@ public enum SlackCacheImporter {
         let key = "slack:" + Data(listing.utf8).withUnsafeBytes { Hashing.sha256Hex($0) }
             + (holdKeys.isEmpty ? "" : ":hold=\(holdKeys.count)/\(String(UInt64(bitPattern: Hashing.fnv1a(holdKeys.sorted().joined(separator: "\n"))), radix: 16))")
             + (workspaces.isEmpty ? "" : ":workspaces=" + workspaces.sorted().joined(separator: ","))
-        let seen = try db.prepare("SELECT id, stats_json FROM source WHERE sha256 = ?")
-        seen.bind(1, key)
-        if try seen.step() {
-            let s = seen.string(1).flatMap { try? JSONDecoder().decode(SlackImportStats.self, from: Data($0.utf8)) } ?? SlackImportStats()
-            let id = seen.int(0); seen.reset()
-            if let ledger, let body = try ImportLedger.load(db, sourceID: id) { try ImportLedger.publish(body, to: ledger) }
-            return SlackImportReport(status: .alreadyImported, sourceID: id, stats: s)
-        }
-        seen.reset()
+        if let done = try alreadyImported(key: key, db: db, ledger: ledger) { return done }
 
         let merged = try merge(files, only: workspaces)
         var stats = SlackImportStats()
@@ -302,8 +308,7 @@ public enum SlackCacheImporter {
         stats.versions = merged.copies.values.reduce(0) { $0 + $1.count }
         stats.distinct = merged.copies.count
 
-        let iso = ISO8601DateFormatter()
-        var out = ["source_file\tworkspace\tconversation\tconversation_kind\tts\tts_ms\tts_utc\tdirection\tsender\tdecision\twritten_message_id\tthread_id\tkind\tedited\tparent_ts\tcopies\treactions\tnote"]
+        var out = [ledgerHeader]
         let base = origin ?? dir.path
         for s in merged.saves where s.state == nil || s.error != nil {
             out.append([base + "/" + s.file, "", "", "", "", "", "", "", "", "left-out-unreadable-save", "", "", "", "", "", "", "", (s.error ?? "").replacingOccurrences(of: "\t", with: " ")].joined(separator: "\t"))
@@ -311,6 +316,32 @@ public enum SlackCacheImporter {
         for s in merged.saves where s.notChosen {
             out.append([base + "/" + s.file, s.team ?? "", "", "", "", "", "", "", "", "left-out-workspace-not-chosen", "", "", "", "", "", "", "", "a save of a workspace not named with --workspace"].joined(separator: "\t"))
         }
+        return try write(merged, into: db, kind: kind, base: base, key: key, bytes: bytes, holdKeys: holdKeys, stats: stats, ledgerLines: out,
+                         keeper: "the Slack cache", compareHeldText: false, ledger: ledger)
+    }
+
+    static let ledgerHeader = "source_file\tworkspace\tconversation\tconversation_kind\tts\tts_ms\tts_utc\tdirection\tsender\tdecision\twritten_message_id\tthread_id\tkind\tedited\tparent_ts\tcopies\treactions\tnote"
+
+    /// The source already imported under this identity, if it was (its ledger published again).
+    static func alreadyImported(key: String, db: Database, ledger: URL?) throws -> SlackImportReport? {
+        let seen = try db.prepare("SELECT id, stats_json FROM source WHERE sha256 = ?")
+        seen.bind(1, key)
+        guard try seen.step() else { seen.reset(); return nil }
+        let s = seen.string(1).flatMap { try? JSONDecoder().decode(SlackImportStats.self, from: Data($0.utf8)) } ?? SlackImportStats()
+        let id = seen.int(0); seen.reset()
+        if let ledger, let body = try ImportLedger.load(db, sourceID: id) { try ImportLedger.publish(body, to: ledger) }
+        return SlackImportReport(status: .alreadyImported, sourceID: id, stats: s)
+    }
+
+    /// Writes the merged messages as one source of `kind`, in one transaction: the desktop cache and a workspace export share it,
+    /// so both make the same rows, keys, threads, people, notes and reactions. A message whose key the archive holds is held (with
+    /// `compareHeldText`, the ledger says whether its text, whitespace collapsed, is the archive row's). `keeper` names what kept
+    /// the message in a file's note ("not attached (… keeps no copy)").
+    static func write(_ merged: Merged, into db: Database, kind: String, base: String, key: String, bytes: Int64, holdKeys: Set<String>,
+                      stats: SlackImportStats, ledgerLines: [String], keeper: String, compareHeldText: Bool, ledger: URL?) throws -> SlackImportReport {
+        var stats = stats, out = ledgerLines
+        if compareHeldText { stats.heldTextDiffers = 0 }
+        let iso = ISO8601DateFormatter()
 
         func name(_ w: Workspace, _ uid: String) -> String? {
             if let u = w.members[uid] {
@@ -335,7 +366,7 @@ public enum SlackCacheImporter {
 
         var report: SlackImportReport!
         let threadsBefore = try db.scalarInt("SELECT coalesce(max(id), 0) FROM thread")
-        let known = try db.prepare("SELECT coalesce(canonical_id, id) FROM message WHERE source_key = ? LIMIT 1")
+        let known = try db.prepare("SELECT coalesce(canonical_id, id), body FROM message WHERE source_key = ? LIMIT 1")
         try db.transaction {
             let ins = try db.prepare("INSERT INTO source(kind, path, sha256, bytes, imported_at, stats_json) VALUES (?,?,?,?,?,NULL)")
             ins.bind(1, kind).bind(2, base).bind(3, key).bind(4, bytes).bind(5, Int64(Date().timeIntervalSince1970))
@@ -398,13 +429,22 @@ public enum SlackCacheImporter {
                 }
                 let sourceKey = "slack:\(team):\(cid):\(ts)"
                 if holdKeys.contains(sourceKey) { stats.heldKnown += 1; log("left-out-hold-list"); continue }
-                known.bind(1, sourceKey)
-                if try known.step() { let a = known.int(0); known.reset(); stats.heldKnown += 1; log("held-source-key", note: "archive row \(a)"); continue }
-                known.reset()
-
                 let renderUser: (String) -> String? = { uid in uid == w.me ? (name(w, uid) ?? "Me") : name(w, uid) }
                 let text = render(m["text"]?.string ?? "", user: renderUser, channel: { channelName(w, $0) })
                     .trimmingCharacters(in: .whitespacesAndNewlines)
+                known.bind(1, sourceKey)
+                if try known.step() {
+                    let a = known.int(0), heldBody = known.string(1); known.reset(); stats.heldKnown += 1
+                    var note = "archive row \(a)"
+                    // Only a message's own words are compared; a system line's wording is the importer's, not the message's.
+                    if compareHeldText, ["", "thread_broadcast", "me_message", "reply_broadcast"].contains(subtype), heldBody != nil || !text.isEmpty {
+                        if collapsed(heldBody ?? "") == collapsed(text) { note += ", same text" }
+                        else { note += ", text differs"; stats.heldTextDiffers = (stats.heldTextDiffers ?? 0) + 1 }
+                    }
+                    log("held-source-key", note: note); continue
+                }
+                known.reset()
+
                 var rec = MessageRecord(participants: [], sender: nil, tsMs: ms, isFromMe: fromMe, service: "slack")
                 rec.sourceKey = sourceKey
                 // Members: the DM's other person, a group DM's members, and whoever wrote.
@@ -453,7 +493,7 @@ public enum SlackCacheImporter {
                 var fileNotes: [String] = []
                 for f in m["files"]?.array ?? [] {
                     let (id, fo) = fileObject(f, files: w.files)
-                    fileNotes.append(fileNote(fo, id: id))
+                    fileNotes.append(fileNote(fo, id: id, keeper: keeper))
                 }
                 if !fileNotes.isEmpty {
                     stats.filesNoted += 1

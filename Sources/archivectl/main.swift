@@ -59,6 +59,7 @@ commands:
   slack-import [--origin <label>] [--hold <file>] [--workspace <team id>]... [--ledger <file>] <IndexedDB folder>   Slack desktop's cached state
                                         (Redux saves, 2020 on), add-only: one thread per conversation, each message by its own ts; every
                                         message gets a ledger line. --workspace names the workspaces to import (default: every one)
+  slack-export-import --me <user id> [--workspace-name <name>] [--origin <label>] [--hold <file>] [--ledger <file>] <unzipped export folder>   a Slack workspace export; adds what the archive lacks
   slack-files-plan <cache entries folder> <IndexedDB folder> <plan.tsv>   Slack's cached files tied to the slack-cache messages by file id
                                         (full file, else the largest thumbnail); writes the plan only
   slack-files-extract --plan <plan.tsv> <cache entries folder> <out folder> <ledger.tsv> <copy-list.tsv>   each planned body as a file
@@ -809,6 +810,38 @@ do {
         Slack cache: \(s.saves) saves read (\(s.unreadableSaves) unreadable, \(s.savesOtherWorkspace ?? 0) of workspaces not chosen), \(s.versions) message copies, \(s.distinct) distinct messages
           new \(s.inserted): text \(s.text), system lines \(s.system), app (bot) messages \(s.bot), with files noted \(s.filesNoted), thread replies \(s.threadReplies), edited \(s.edited) (text differs between saves \(s.editedTextDiffers)), reactions \(s.reactions)
           left out: ephemeral \(s.leftOutEphemeral), deleted \(s.leftOutDeleted), empty \(s.leftOutEmpty)   already there by key \(s.heldKnown)   threads \(s.threads)   people \(s.people)
+        """)
+
+    case "slack-export-import":
+        var origin: String?, ledger: URL?, me: String?, workspaceName: String?
+        var holdKeys = Set<String>()
+        for flag in ["--origin", "--ledger", "--hold", "--me", "--workspace-name"] {
+            if let i = args.firstIndex(of: flag) {
+                guard i + 1 < args.count else { eprint("\(flag) needs a value"); exit(2) }
+                let v = args[i + 1]
+                switch flag {
+                case "--origin": origin = v
+                case "--ledger": ledger = URL(fileURLWithPath: (v as NSString).expandingTildeInPath)
+                case "--me": me = v
+                case "--workspace-name": workspaceName = v
+                default:
+                    for l in try String(contentsOfFile: (v as NSString).expandingTildeInPath, encoding: .utf8).split(whereSeparator: \.isNewline) {
+                        let g = l.trimmingCharacters(in: .whitespaces); if !g.isEmpty && !g.hasPrefix("#") { holdKeys.insert(g) }
+                    }
+                }
+                args.removeSubrange(i...(i + 1))
+            }
+        }
+        guard let me, args.count == 1 else { eprint("usage: archivectl slack-export-import --me <user id> [--workspace-name <name>] [--origin <label>] [--hold <file>] [--ledger <file>] <unzipped Slack export folder>"); exit(2) }
+        let db = try Schema.openArchive(root: root)
+        let r = try SlackExportImporter.importExport(at: URL(fileURLWithPath: (args[0] as NSString).expandingTildeInPath), me: me, workspaceName: workspaceName,
+                                                     into: db, origin: origin, holdKeys: holdKeys, ledger: ledger)
+        let s = r.stats
+        if r.status == .alreadyImported { print("this Slack export was already imported (source \(r.sourceID)), skipped"); break }
+        print("""
+        Slack export: \(s.saves) day files read (\(s.unreadableSaves) unreadable), \(s.distinct) distinct messages
+          new \(s.inserted): text \(s.text), system lines \(s.system), app (bot) messages \(s.bot), with files noted \(s.filesNoted), thread replies \(s.threadReplies), edited \(s.edited), reactions \(s.reactions)
+          left out: ephemeral \(s.leftOutEphemeral), deleted \(s.leftOutDeleted), empty \(s.leftOutEmpty), bad ts \(s.leftOutBadTs)   already there by key \(s.heldKnown) (text differs \(s.heldTextDiffers ?? 0))   threads \(s.threads)   people \(s.people)
         """)
 
     case "ichat-import":
