@@ -23,6 +23,7 @@ public struct ArchiveStats {
     public var skype = GroupMeSummary()
     public var whatsapp = GroupMeSummary()
     public var snapchat = GroupMeSummary()
+    public var hinge = GroupMeSummary()
     public var metaThreads = 0, metaHiddenThreads = 0, systemRows = 0, reactions = 0
 
     /// Counts are of canonical rows (what the UI shows) unless noted.
@@ -77,6 +78,7 @@ public struct ArchiveStats {
         s.skype = try summary(service: "skype", handleKind: "skype-user")
         s.whatsapp = try summary(service: "whatsapp", handleKind: "whatsapp-user")
         s.snapchat = try summary(service: "snapchat", handleKind: "snapchat-user")
+        s.hinge = try summary(service: "hinge", handleKind: "hinge-match")
         return s
     }
 }

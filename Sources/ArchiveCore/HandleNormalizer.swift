@@ -13,6 +13,7 @@ public enum HandleKind: String, Sendable {
     case slackUser = "slack-user"            // Slack: workspace id + the member's user id (names change; ids are per workspace)
     case gchatUser = "gchat-user"            // Google Talk / Hangouts / Google Chat: the account's address (`gchat:<address>`), never a plain email handle
     case xUser = "x-user"                    // X (Twitter): the account's numeric id (`x:<id>`; screen names change)
+    case hingeMatch = "hinge-match"          // Hinge: a match, keyed by the instant of its first message (the export gives no name or stable id)
 }
 
 public struct NormalizedHandle: Hashable, Sendable {
@@ -126,6 +127,12 @@ public struct ServiceHandle: Hashable, Sendable {
     /// export gives one, else `X user <id>` (a bare number would read as a phone number).
     public static func x(userID: String, screenName: String?) -> ServiceHandle {
         ServiceHandle(kind: .xUser, normalized: "x:" + userID, raw: screenName.map { "@" + $0 } ?? "X user " + userID)
+    }
+
+    /// Hinge matches are identified by `hinge:<instant of the match's first message>` (the export numbers matches per file and names
+    /// nobody); the raw spelling is `Hinge match <n>` as the export numbered it.
+    public static func hinge(key: String, label: String) -> ServiceHandle {
+        ServiceHandle(kind: .hingeMatch, normalized: key, raw: label)
     }
 
     /// WhatsApp people are identified by the user part of their JID (`wa:<number>`); `name` is the name WhatsApp shows.

@@ -72,6 +72,10 @@ commands:
                                         messages and group DMs, add-only, service x: 1:1s by the other account id, groups as group threads; photos
                                         and videos go to the media store (not with --dry-run); names from the screen names your own tweets mention.
                                         Writes nothing when a conversation is unreadable or not yours, or an event is of an unknown kind, unless --allow-incomplete.
+  hinge-import [--dry-run] [--allow-incomplete] [--origin <label>] [--ledger <file.tsv>] <unzipped Hinge export>   Hinge chats
+                                        (chat_message/chat_message.csv, chat_voice_note/), add-only, service hinge: one 1:1 thread per match,
+                                        "Hinge match <n>" (the export names nobody); a voice note goes into the match whose messages surround it.
+                                        Writes nothing when a row is undated, of an unknown action or a voice note's file is missing, unless --allow-incomplete.
   notes-import [--label <name>] [--origin <where the file lives>] <NoteStore.sqlite or extracted/notes, or a Mac's NotesV7.storedata snapshot>   Notes (text bodies) into the
                                         additive note table; private, counts only (NotesV7: add-only, held by uid, title+created or text)
   fb-dyi-2011-import [--dry-run] [--zone <IANA|UTC±hh:mm>] [--origin <label>] [--me <name>] [--ledger <file.tsv>] [--allow-unverified-file] <export root>
@@ -561,7 +565,7 @@ do {
             func day(_ ms: Int64?) -> String { ms.map { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double($0) / 1000)).prefix(10).description } ?? "-" }
             print("groupme: \(g.threads) threads (\(g.groups) groups, \(g.threads - g.groups) DMs), \(g.messages) canonical messages (\(g.systemRows) system), \(g.reactions) likes, \(g.attachments) stored images, \(g.people) people; \(day(g.firstTsMs)) -> \(day(g.lastTsMs))")
         }
-        for (name, g) in [("skype", s.skype), ("whatsapp", s.whatsapp), ("snapchat", s.snapchat)] where g.threads > 0 {
+        for (name, g) in [("skype", s.skype), ("whatsapp", s.whatsapp), ("snapchat", s.snapchat), ("hinge", s.hinge)] where g.threads > 0 {
             func day(_ ms: Int64?) -> String { ms.map { ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double($0) / 1000)).prefix(10).description } ?? "-" }
             print("\(name): \(g.threads) threads (\(g.groups) groups, \(g.threads - g.groups) 1:1), \(g.messages) canonical messages (\(g.systemRows) system/unsent), \(g.attachments) stored attachments, \(g.people) people; \(day(g.firstTsMs)) -> \(day(g.lastTsMs))")
         }
@@ -848,6 +852,34 @@ do {
           new \(s.inserted) (\(s.system) group events) in \(s.threadsNew) new threads, \(s.people) people (\(s.named) with a screen name), \(day(s.firstTsMs)) -> \(day(s.lastTsMs))   reactions \(s.reactions)   edited \(s.edited)
           files \(s.attachments) (\(s.mediaNewFiles) new, \(fmtBytes(Int64(s.mediaNewBytes))); \(s.attachmentsMissing) not in the export)   held (already in the archive) \(s.heldMatches)
           left out: empty \(s.leftOutEmpty)   not yours \(s.leftOutNotMine)   unknown events \(s.leftOutUnknown)   no date \(s.leftOutNoDate)
+        """)
+        if r.status == .dryRun, s.incomplete { print("  INCOMPLETE: a real run would write nothing without --allow-incomplete") }
+
+    case "hinge-import":
+        let dry = args.contains("--dry-run"); args.removeAll { $0 == "--dry-run" }
+        let allowIncomplete = args.contains("--allow-incomplete"); args.removeAll { $0 == "--allow-incomplete" }
+        var origin: String?, ledger: URL?
+        for flag in ["--origin", "--ledger"] {
+            if let i = args.firstIndex(of: flag) {
+                guard i + 1 < args.count else { eprint("\(flag) needs a value"); exit(2) }
+                if flag == "--origin" { origin = args[i + 1] } else { ledger = URL(fileURLWithPath: (args[i + 1] as NSString).expandingTildeInPath) }
+                args.removeSubrange(i...(i + 1))
+            }
+        }
+        guard args.count == 1 else { eprint("usage: archivectl hinge-import [--dry-run] [--allow-incomplete] [--origin <label>] [--ledger <file.tsv>] <unzipped Hinge export>"); exit(2) }
+        let input = URL(fileURLWithPath: (args[0] as NSString).expandingTildeInPath)
+        let scratch = dry ? try Schema.openScratchCopy(of: root) : nil
+        defer { scratch?.discard() }
+        let db = try scratch?.db ?? Schema.openArchive(root: root)
+        let r = try HingeImporter.importExport(at: input, into: db, root: root, origin: origin, dryRun: dry, ledger: ledger, allowIncomplete: allowIncomplete)
+        let s = r.stats
+        if r.status == .alreadyImported { print("this export was already imported (source \(r.sourceID)), skipped"); break }
+        func day(_ ms: Int64?) -> String { ms.map { String(HingeImporter.iso($0).prefix(10)) } ?? "-" }
+        print("""
+        Hinge export\(r.status == .dryRun ? " (DRY RUN, nothing written)" : ""): \(s.matches) matches, \(s.messages) chat rows, \(s.voiceNotes) voice notes
+          new \(s.inserted) (sent \(s.sent), received \(s.received); \(s.quoted) quoting) in \(s.threadsNew) new threads, \(s.people) people, \(day(s.firstTsMs)) -> \(day(s.lastTsMs))
+          voice notes \(s.voiceNotesStored) (placed by the messages around them \(s.voiceNotesPlaced), match unknown \(s.voiceNotesUnplaced); \(s.mediaNewFiles) new files, \(fmtBytes(Int64(s.mediaNewBytes))))
+          held (already in the archive) \(s.heldMatches)   left out: empty \(s.leftOutEmpty)   no date \(s.leftOutNoDate)   unknown action \(s.leftOutUnknownAction)   voice file missing \(s.voiceNotesMissing)
         """)
         if r.status == .dryRun, s.incomplete { print("  INCOMPLETE: a real run would write nothing without --allow-incomplete") }
 

@@ -54,6 +54,7 @@ To make a real app bundle in `build/Afterword.app`, run `scripts/bundle.sh`. It 
 | Slack | the desktop app's `IndexedDB` folder (and its cache for files) | `slack-import`, `slack-files-*` |
 | Google Chat (Talk, Hangouts) | Google Takeout: Gmail's `Chat.mbox` and the `Google Chat` folder | `gchat-mbox-import --me <your address>`, `google-chat-import` |
 | X (Twitter) direct messages | the unzipped "Download an archive of your data" folder (`data/direct-messages*.js` and the DM media folders) | `x-import` |
+| Hinge (your side of each chat; matches are unnamed in the export) | "Download My Data", unzipped (`chat_message/`, `chat_voice_note/`) | `hinge-import` |
 | Calls | a `calls.tsv` you assemble from phone, Mac, WhatsApp and Skype logs (columns in `Sources/ArchiveCore/CallImporter.swift`) | `calls-import` |
 | Voicemails, voice memos, recorded meetings | a `recordings.tsv` plan plus machine transcripts | `recordings-import` |
 | Notes, Calendar, Contacts | iPhone backup databases or a Mac's own stores | `notes-import`, `calendar-import`, `iphone-contacts`, `contacts` |
