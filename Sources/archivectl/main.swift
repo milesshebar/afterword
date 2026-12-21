@@ -156,6 +156,8 @@ commands:
   people match                          re-run the automatic matching (an import does this too); manual corrections are untouched
   people merge <id> <id>...             make people one          people split <id> <handle-id>...   take handles out as a new person
   people rename <id> <name...>          name a person (no name clears it)      people hide <id> | unhide <id> | reset <id>
+  people link <id> <handle-id>...       add handles that are no person of their own to person <id>: a group-chat member with no 1:1
+                                        conversation, or an address or account with no messages; their group-chat lines count for <id>
   people group <handle-id> [--title <text>] [--member <person id>]... [--member-name <name>]...
                                         mark an anonymous per-thread handle (a deactivated account's "Facebook user", whose lines can be
                                         several people) as a group chat: it is never a person again, its threads show as groups titled

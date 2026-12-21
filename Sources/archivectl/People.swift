@@ -16,7 +16,7 @@ func personName(_ p: Person) -> String? {
 
 func runPeople(args rest: [String], root: ArchiveRoot) throws {
     var args = rest
-    let subs = ["list", "show", "match", "merge", "split", "rename", "hide", "unhide", "reset", "group", "ungroup", "groups"]
+    let subs = ["list", "show", "match", "merge", "link", "split", "rename", "hide", "unhide", "reset", "group", "ungroup", "groups"]
     let sub = args.first.flatMap { subs.contains($0) ? $0 : nil } ?? "list"
     if args.first == sub { args.removeFirst() }
     func intArgs() -> [Int64] { args.compactMap { Int64($0) } }
@@ -78,6 +78,21 @@ func runPeople(args rest: [String], root: ArchiveRoot) throws {
         let result = try PeopleActions.merge(ids, in: index, overrides: try writable())
         try reload()
         if let r = result, let p = index.persons[r] { show(p) }
+    case "link":
+        let ids = intArgs()
+        guard ids.count >= 2, let p = index.persons[ids[0]] else { eprint("usage: people link <person id> <handle id>...  (a handle that is no person of its own)"); exit(2) }
+        var handles: [(id: Int64, normalized: String)] = []
+        for hid in ids.dropFirst() {
+            guard let n = try reader.handleNormalized(id: hid) else { eprint("no handle \(hid)"); exit(2) }
+            handles.append((hid, n))
+        }
+        let r = try PeopleActions.link(person: p.id, handles: handles, in: index, overrides: try writable())
+        for (hid, other) in r.refused { eprint("handle \(hid) is \(other); not linked") }
+        if !r.refused.isEmpty && r.linked.isEmpty { exit(2) }
+        if !r.already.isEmpty { print("already with person \(p.id): handle \(r.already.map(String.init).joined(separator: ", "))") }
+        try reload()
+        if let q = index.persons[p.id] { show(q) }
+        if !r.refused.isEmpty { exit(2) }
     case "split":
         let ids = intArgs()
         guard ids.count >= 2, let p = index.persons[ids[0]] else { eprint("usage: people split <person id> <handle id>...  (handle ids from `people show <id>`)"); exit(2) }

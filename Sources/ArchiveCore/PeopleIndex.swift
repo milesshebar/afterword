@@ -38,7 +38,8 @@ public struct PersonHandle: Sendable, Hashable, Identifiable {
 
 /// A person: one or more handles whose 1:1 conversations read as one.
 public struct Person: Sendable, Identifiable, Hashable {
-    /// The smallest handle id among the handles. Stable while the membership is; ids are not kept across merges and splits.
+    /// The smallest handle id among the handles that have a 1:1 conversation (`anchorID`): a handle joined by a manual link without
+    /// one never renumbers the person. Stable while the membership is; ids are not kept across merges and splits.
     public var id: Int64
     public var handles: [PersonHandle]
     public var archiveName: String?
@@ -52,6 +53,11 @@ public struct Person: Sendable, Identifiable, Hashable {
     public var possibleUsernames: [String] { Array(Set(handles.compactMap(\.possibleUsername)).subtracting(usernames)).sorted() }
     public var messages: Int { handles.reduce(0) { $0 + $1.messages } }
     public var hasManualEdits: Bool { renamedTo != nil || hidden || handles.contains { $0.origin == "manual" } }
+
+    /// The id a person made of `handles` has: the smallest id among those with a 1:1 conversation, else the smallest.
+    public static func anchorID(_ handles: [PersonHandle]) -> Int64? {
+        handles.filter { !$0.threadIDs.isEmpty }.map(\.handleID).min() ?? handles.map(\.handleID).min()
+    }
 }
 
 /// The effective person mapping: automatic matches with the user's corrections applied.
@@ -71,8 +77,10 @@ public struct PeopleIndex: Sendable {
     public func person(normalized n: String) -> Person? { persons.values.first { $0.handles.contains { $0.normalized == n } } }
 
     /// Applies `overrides` to `auto` groups over `handles`.
+    /// `linkedOnly` are handles with no 1:1 conversation (a group-chat member, an address-book email with no messages) that a manual
+    /// link names: they join the person they are linked to, and never make a person of their own.
     static func build(handles all: [MatchHandle], threadsByHandle: [Int64: [Int64]], raws: [Int64: String], auto: [MatchGroup],
-                      ambiguous: [AmbiguousName], overrides: OverrideSet, source: Source) -> PeopleIndex {
+                      ambiguous: [AmbiguousName], overrides: OverrideSet, source: Source, linkedOnly: Set<Int64> = []) -> PeopleIndex {
         // A handle the user marked as a group chat (people.sqlite `group_chat`) is never a person: it is not listed, matched, merged
         // or offered for review, and its thread shows as a group (`GroupChats.apply`).
         let handles = overrides.groups.isEmpty ? all : all.filter { overrides.groups[$0.normalized] == nil }
@@ -126,11 +134,11 @@ public struct PeopleIndex: Sendable {
                                     origin: isManual ? "manual" : "auto", confidence: isManual ? 1.0 : (sorted.count == 1 ? 1.0 : (info?.0 ?? 0.9)),
                                     reason: isManual ? "manual" : (sorted.count == 1 ? "single" : (info?.1 ?? "name")))
             }
-            guard let first = hs.first else { continue }
+            guard let anchor = Person.anchorID(hs.filter { !linkedOnly.contains($0.handleID) }) else { continue }
             let all = sorted.flatMap { byID[$0]?.names.filter { $0.origin != "instagram-username" } ?? [] }
             let renamed = sorted.compactMap { id in byID[id].flatMap { overrides.renames[$0.normalized] } }.max { $0.at < $1.at }
             let hidden = !sorted.isEmpty && sorted.allSatisfy { id in byID[id].map { overrides.hidden.contains($0.normalized) } ?? false }
-            let p = Person(id: first.handleID, handles: hs, archiveName: MatchHandle.best(all), renamedTo: renamed?.name, hidden: hidden)
+            let p = Person(id: anchor, handles: hs, archiveName: MatchHandle.best(all), renamedTo: renamed?.name, hidden: hidden)
             out.persons[p.id] = p
             for h in hs {
                 out.personOfHandle[h.handleID] = p.id
@@ -271,13 +279,39 @@ public enum PeopleStore {
     /// name, for example from Contacts.app) forces a fresh computation that counts them as top-priority names.
     public static func index(db: Database, overrides: OverrideSet, extraNames: [String: String] = [:]) throws -> PeopleIndex {
         let g = try gather(db: db, extraNames: extraNames)
+        let linked = try linkedHandles(db: db, overrides: overrides, known: Set(g.handles.map(\.normalized)))
+        var threads = g.threadsByHandle, raws = g.raws
+        for (h, raw) in linked { threads[h.id] = []; raws[h.id] = raw }
+        let only = Set(linked.map(\.handle.id))
         if extraNames.isEmpty, let stored = try storedGroups(db: db) {
-            return PeopleIndex.build(handles: g.handles, threadsByHandle: g.threadsByHandle, raws: g.raws, auto: stored.groups,
-                                     ambiguous: stored.ambiguous, overrides: overrides, source: .stored)
+            return PeopleIndex.build(handles: g.handles + linked.map(\.handle), threadsByHandle: threads, raws: raws, auto: stored.groups,
+                                     ambiguous: stored.ambiguous, overrides: overrides, source: .stored, linkedOnly: only)
         }
         let r = try compute(db: db, g: g)
-        return PeopleIndex.build(handles: g.handles, threadsByHandle: g.threadsByHandle, raws: g.raws, auto: r.groups,
-                                 ambiguous: r.ambiguous, overrides: overrides, source: .computed)
+        return PeopleIndex.build(handles: g.handles + linked.map(\.handle), threadsByHandle: threads, raws: raws, auto: r.groups,
+                                 ambiguous: r.ambiguous, overrides: overrides, source: .computed, linkedOnly: only)
+    }
+
+    /// The handles a manual link names that `gather` left out because they have no 1:1 conversation: a group-chat member, or an
+    /// address or account with no messages at all. They carry their names and no threads or messages of their own.
+    static func linkedHandles(db: Database, overrides: OverrideSet, known: Set<String>) throws -> [(handle: MatchHandle, raw: String)] {
+        let wanted = Set(overrides.links.filter { $0.count == 2 }.flatMap { $0 }).subtracting(known)
+        guard !wanted.isEmpty else { return [] }
+        let st = try db.prepare("SELECT id, kind, raw FROM handle WHERE normalized = ?")
+        let nst = try db.prepare("SELECT name, priority, origin FROM contact_name WHERE handle_id = ?")
+        var out: [(handle: MatchHandle, raw: String)] = []
+        for n in wanted.sorted() {
+            st.bind(1, n)
+            guard try st.step() else { st.reset(); continue }
+            let id = st.int(0), kind = st.string(1) ?? "other", raw = st.string(2) ?? n
+            st.reset()
+            var names: [NameEntry] = []
+            nst.bind(1, id)
+            while try nst.step() { names.append(NameEntry(name: nst.string(0) ?? "", priority: Int(nst.int(1)), origin: nst.string(2) ?? "")) }
+            nst.reset()
+            out.append((MatchHandle(id: id, normalized: n, kind: kind, names: names), raw))
+        }
+        return out
     }
 }
 
@@ -294,7 +328,24 @@ public enum PeopleActions {
         if people.count > 2 {
             for i in 1..<people.count { for j in (i + 1)..<people.count { try overrides.merge(people[i].handles.map(\.normalized), with: people[j].handles.map(\.normalized)) } }
         }
-        return people.flatMap(\.handles).map(\.handleID).min()
+        return Person.anchorID(people.flatMap(\.handles))
+    }
+
+    /// Adds handles that are no person of their own (a group-chat member with no 1:1 conversation, an address with no messages) to
+    /// person `id`, as manual links. A handle that already belongs to another person is refused (that is a merge), and so is a handle
+    /// set by hand as a group chat (it stands for several people). Writes nothing when nothing is left to link.
+    public static func link(person id: Int64, handles: [(id: Int64, normalized: String)], in index: PeopleIndex,
+                            overrides: PeopleOverrides) throws -> (linked: [Int64], already: [Int64], refused: [(Int64, String)]) {
+        guard let p = index.persons[id] else { return ([], [], handles.map { ($0.id, "not linked: no person \(id)") }) }
+        var linked: [Int64] = [], already: [Int64] = [], refused: [(Int64, String)] = [], add: [String] = []
+        for h in handles {
+            if p.handles.contains(where: { $0.handleID == h.id }) { already.append(h.id); continue }
+            if index.overrides.groups[h.normalized] != nil { refused.append((h.id, "a group chat set by hand")); continue }
+            if let other = index.person(ofHandle: h.id) { refused.append((h.id, "person \(other.id)'s (use people merge \(id) \(other.id))")); continue }
+            linked.append(h.id); add.append(h.normalized)
+        }
+        if !add.isEmpty { try overrides.merge(p.handles.map(\.normalized), with: add) }
+        return (linked, already, refused)
     }
 
     /// Takes the given handles out of a person, as one new person. At least one handle must stay behind.
@@ -305,7 +356,7 @@ public enum PeopleActions {
         let stay = p.handles.filter { !handleIDs.contains($0.handleID) }
         guard !off.isEmpty, !stay.isEmpty else { return nil }
         try overrides.split(off.map(\.normalized), together: true)
-        return (stay.map(\.handleID).min()!, off.map(\.handleID).min()!)
+        return (Person.anchorID(stay)!, Person.anchorID(off)!)
     }
 
     public static func rename(person id: Int64, to name: String?, in index: PeopleIndex, overrides: PeopleOverrides) throws {
