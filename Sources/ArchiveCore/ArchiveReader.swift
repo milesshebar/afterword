@@ -549,6 +549,22 @@ public final class ArchiveReader: @unchecked Sendable {
         }
     }
 
+    /// Messages each handle sent in group chats (threads stored as groups), by handle id. A person's own count stays their 1:1
+    /// conversations; this is what they wrote in the group chats they share with the owner.
+    public func groupMessageCountsByHandle() throws -> [Int64: Int] {
+        try locked {
+            let st = try stmt("""
+                SELECT m.sender_handle_id, count(*) FROM message m JOIN thread t ON t.id = m.thread_id
+                WHERE t.is_group = 1 AND m.canonical_id IS NULL AND m.is_from_me = 0 AND m.sender_handle_id IS NOT NULL
+                GROUP BY m.sender_handle_id
+                """)
+            defer { st.reset() }
+            var out: [Int64: Int] = [:]
+            while try st.step() { out[st.int(0)] = Int(st.int(1)) }
+            return out
+        }
+    }
+
     /// Newest-first ids of messages in a thread that carry an attachment of the given MIME prefix (for example "image/").
     public func messagesWithAttachments(thread: Int64, mimePrefix: String, limit: Int) throws -> [Int64] {
         try locked {

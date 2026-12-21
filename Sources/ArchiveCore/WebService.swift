@@ -19,6 +19,8 @@ public struct WebPerson: Encodable, Sendable {
     public var calls: Int?
     /// voicemails this person left (left out when none)
     public var voicemails: Int?
+    /// messages this person wrote in group chats, not part of `messages` (left out when none)
+    public var groupMessages: Int?
 }
 
 public struct WebGroup: Encodable, Sendable {
@@ -89,6 +91,9 @@ public struct WebPersonDetail: Encodable, Sendable {
     /// The group chats this person is in, newest first: by membership, and the ones the user set by hand with them as a member
     /// (`byHand`). Hidden threads included: a person page asked for by id shows everything.
     public var groups: [WebThread] = []
+    /// Messages this person wrote in those group chats (every handle of theirs). Not part of `messages`, which counts the 1:1
+    /// conversations only, so sorting and the review queues do not change.
+    public var groupMessages: Int = 0
 }
 
 /// A page of a person's posts and comments: lines (a post, a comment, or an album's photos of one day folded into one line).
@@ -283,6 +288,7 @@ public final class WebService: @unchecked Sendable {
     private var rollTs: Int64 = 0
     private var callCounts: [Int64: CallCount] = [:]
     private var voicemailCounts: [Int64: Int] = [:]
+    private var groupMessageCounts: [Int64: Int] = [:]
     private var peopleSignature = FileSignature()
     public private(set) var lastRefreshSeconds = 0.0
 
@@ -324,10 +330,12 @@ public final class WebService: @unchecked Sendable {
         let r = PeopleList.roll(conversations: convs, index: idx, includeHidden: true)
         let calls = try reader.callCountsByHandle()
         let voicemails = try reader.voicemailCountsByHandle()
+        let groupSent = try reader.groupMessageCountsByHandle()
         lock.lock(); defer { lock.unlock() }
         index = idx
         callCounts = calls
         voicemailCounts = voicemails
+        groupMessageCounts = groupSent
         summaries = Dictionary(convs.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         roll = r
         rollTs = Int64(Date().timeIntervalSince1970 * 1000)
@@ -415,9 +423,10 @@ public final class WebService: @unchecked Sendable {
                 for (k, v) in r.serviceCounts where v > 0 { services[k.rawValue] = v }
                 let calls = CallCount.sum(r.person.handles.map(\.handleID), in: callCounts).calls
                 let vms = Set(r.person.handles.map(\.handleID)).reduce(0) { $0 + (voicemailCounts[$1] ?? 0) }
+                let inGroups = groupMessages(of: r.person)
                 return WebPerson(id: r.person.id, name: Self.displayName(r.person), services: services, messages: r.messageCount, lastTs: r.lastTsMs,
                                  preview: r.preview, threads: r.threadIDs, usernames: r.person.usernames, hidden: r.person.hidden,
-                                 calls: calls > 0 ? calls : nil, voicemails: vms > 0 ? vms : nil)
+                                 calls: calls > 0 ? calls : nil, voicemails: vms > 0 ? vms : nil, groupMessages: inGroups > 0 ? inGroups : nil)
             }
             people.sort { $0.lastTs != $1.lastTs ? $0.lastTs > $1.lastTs : $0.id < $1.id }
             var groups = (roll.groups + roll.orphans).map { c in
@@ -432,11 +441,11 @@ public final class WebService: @unchecked Sendable {
     }
 
     public func person(_ id: Int64) throws -> WebPersonDetail {
-        let (p, row, calls, vms, groups) = try synced { () -> (Person, PersonRow, CallCount, Int, [WebThread]) in
+        let (p, row, calls, vms, groups, inGroups) = try synced { () -> (Person, PersonRow, CallCount, Int, [WebThread], Int) in
             guard let p = index.persons[id] else { throw WebError(404, "no such person") }
             let row = roll.people.first { $0.person.id == id } ?? PersonRow(person: p, threadIDs: p.threadIDs, messageCount: 0, lastTsMs: 0, preview: nil, serviceCounts: [:], hiddenThreads: 0)
             return (p, row, CallCount.sum(p.handles.map(\.handleID), in: callCounts), Set(p.handles.map(\.handleID)).reduce(0) { $0 + (voicemailCounts[$1] ?? 0) },
-                    groupChats(of: p))
+                    groupChats(of: p), groupMessages(of: p))
         }
         let months = try reader.monthCounts(scope: MessageScope(threads: row.threadIDs)).map { WebMonth(y: $0.year, m: $0.month, n: $0.count) }
         var threads: [WebThread] = []
@@ -457,7 +466,13 @@ public final class WebService: @unchecked Sendable {
         d.calls = calls.calls; d.callSeconds = calls.seconds
         d.voicemails = vms
         d.groups = groups
+        d.groupMessages = inGroups
         return d
+    }
+
+    /// Messages `p` wrote in group chats, over all their handles (a linked group-chat member's included). Call under the lock.
+    private func groupMessages(of p: Person) -> Int {
+        Set(p.handles.map(\.handleID)).reduce(0) { $0 + (groupMessageCounts[$1] ?? 0) }
     }
 
     /// The group chats `p` is in: a group thread with one of their handles as a member, or a hand-set group that names one of their

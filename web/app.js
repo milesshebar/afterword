@@ -296,7 +296,8 @@ function timelineView(scopeSpec, q) {
     const count = (info.messages || 0).toLocaleString();
     const calls = info.calls ? ' · ' + callCount(info.calls) + (info.callSeconds >= 3600 ? ' (' + Math.round(info.callSeconds / 3600).toLocaleString() + ' h)' : '') : '';
     const vms = info.voicemails ? ' · ' + voicemailCount(info.voicemails) : '';
-    title.replaceChildren(name, h('span', { class: 'sub' }, isGroup ? (info.members.length + ' people · ' + count) : count + ' messages' + calls + vms));
+    const inGroups = !isGroup && info.groupMessages ? ' · ' + info.groupMessages.toLocaleString() + ' in group chats' : '';
+    title.replaceChildren(name, h('span', { class: 'sub' }, isGroup ? (info.members.length + ' people · ' + count) : count + ' messages' + inGroups + calls + vms));
     document.title = name + ' · ' + APP_NAME;
     if (!isGroup) {
       const present = SERVICES.filter(s => info.services[s]);
