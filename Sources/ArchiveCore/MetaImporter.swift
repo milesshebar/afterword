@@ -38,6 +38,9 @@ public struct MetaImportOptions: Sendable {
     public var sinceMs: Int64?
     /// Only messages before this instant (Unix ms; `import --until`, the end of a day) are stored.
     public var untilMs: Int64?
+    /// An export once imported with one --since/--until is refused with another (or none): every folder would be read again, and a
+    /// JSON export's copies of messages an older HTML export holds are not recognised as duplicates. True reads it anyway.
+    public var allowOtherRange = false
     public init(me: String? = nil) { self.me = me }
 }
 
@@ -175,21 +178,28 @@ public enum MetaImporter {
         // Folder hashes: the hash of its page files plus identity, so an unchanged thread is never imported twice and a
         // changed one (a newer export with more messages) is imported again, its overlap linked as duplicates.
         var hashes: [String] = []
+        var unrangedHashes: [String] = []
         var bytesByFolder: [Int64] = []
+        let rangeLine = (options.sinceMs != nil || options.untilMs != nil)
+            ? "range|\(options.sinceMs.map(String.init) ?? "")|\(options.untilMs.map(String.init) ?? "")\n" : ""
         for f in folders {
             // a separate account's import is another import of the folder than an owner's (the prefix is unchanged otherwise)
             var h = "meta-thread-v1|\(service.rawValue)|\(f.name)\n" + (options.separateAccount.map { "separate-account|\($0)\n" } ?? "")
             // a date-limited import is another import of the folder than a whole one (a later run without the limit reads it again)
-            if options.sinceMs != nil || options.untilMs != nil { h += "range|\(options.sinceMs.map(String.init) ?? "")|\(options.untilMs.map(String.init) ?? "")\n" }
+            var files = ""
             var total: Int64 = 0
             for u in f.files {
                 let (hex, n) = try Hashing.sha256Hex(ofFile: u)
-                h += "\(u.lastPathComponent):\(hex)\n"
+                files += "\(u.lastPathComponent):\(hex)\n"
                 total += n
             }
-            hashes.append(sha256(of: h)); bytesByFolder.append(total)
+            hashes.append(sha256(of: h + rangeLine + files)); unrangedHashes.append(sha256(of: h + files)); bytesByFolder.append(total)
         }
         let exportHash = sha256(of: "meta-export-v1|\(service.rawValue)|" + hashes.sorted().joined(separator: ","))
+        // The same export whatever the range: an import with --since/--until records its range under this, so a later import of it
+        // with another range (or none), which would read every folder again, is refused.
+        let rangeKey = "\(service.rawValue).range-import." + sha256(of: "meta-export-v1|\(service.rawValue)|" + unrangedHashes.sorted().joined(separator: ","))
+        let thisRange = rangeLine.isEmpty ? "whole" : String(rangeLine.dropLast())
         let sel = try db.prepare("SELECT stats_json FROM source WHERE sha256 = ?")
         sel.bind(1, exportHash)
         if try sel.step() {
@@ -198,6 +208,12 @@ public enum MetaImporter {
             return MetaImportReport(status: .alreadyImported, service: service, me: try metaValue(db, "\(service.rawValue).me"), accountOwner: nil, stats: st)
         }
         sel.reset()
+        let earlierRange = try metaValue(db, rangeKey)
+        if let earlier = earlierRange, earlier != thisRange, !options.allowOtherRange {
+            throw ArchiveError("this export was imported before with \(describeRange(earlier)); importing it \(describeRange(thisRange)) reads every folder again, "
+                + "and a JSON export's copies of the messages an older export holds come in as new rows. Use the same --since/--until, "
+                + "or pass --allow-other-range to do it anyway")
+        }
 
         let me: String
         var accountOwner: String?
@@ -231,6 +247,8 @@ public enum MetaImporter {
         let store = MediaStore(root: root)
         let ctx = Context(service: service, exportRoot: exportRoot, me: me, meFold: ServiceHandle.foldName(me), options: options, store: store)
         ctx.folderThreads = try priorFolderThreads(db: db, service: service, separateAccount: options.separateAccount)
+        // recorded before any folder is read, so an import that stops halfway is refused another range too
+        if !rangeLine.isEmpty || earlierRange != nil { try setMeta(db, rangeKey, thisRange) }
         let existing = try db.prepare("SELECT 1 FROM source WHERE sha256 = ?")
         var messages = 0
         for (i, f) in folders.enumerated() {
@@ -467,7 +485,7 @@ public enum MetaImporter {
                 let senderFold = b.sender.map { ServiceHandle.foldName($0) }
                 let isMe = senderFold == ctx.meFold
                 var p = Pending(tsMs: ts, senderFold: senderFold, isMe: isMe, body: nil, kind: nil, note: nil, media: b.media, reactions: b.reactions)
-                if let t = classify(b, senderLabel: b.sender, isMe: isMe, englishInstagramLines: service == .instagram && page.isJSON, into: &p) { if t.fallback { stats.systemLinesFallback += 1 } else { stats.systemLinesTranslated += 1 } }
+                if let t = classify(b, senderLabel: b.sender, isMe: isMe, englishInstagramLines: service == .instagram && page.isJSON, inGroup: isGroup, into: &p) { if t.fallback { stats.systemLinesFallback += 1 } else { stats.systemLinesTranslated += 1 } }
                 if p.body == nil && p.kind == nil && p.media.isEmpty {
                     if !b.emojiImages.isEmpty {
                         p.kind = "system"
@@ -540,10 +558,14 @@ public enum MetaImporter {
 
         // Names for the people (the display name). A real Instagram username is never read from the folder name (it is the
         // lowercased display name, not a handle); `InstagramUsernames` resolves usernames from the export's follower lists.
-        for o in others {
-            try writer.noteName(service: person(o.name), name: o.name, origin: service.nameOrigin, priority: ContactPriority.androidXML)
+        // A folder that wrote nothing (every message outside --since/--until, or none at all) names nobody: its people's current
+        // names would be handles with no conversation.
+        if threadID != nil {
+            for o in others {
+                try writer.noteName(service: person(o.name), name: o.name, origin: service.nameOrigin, priority: ContactPriority.androidXML)
+            }
+            if usesNoName { try writer.noteName(service: noName, name: MetaPlaceholder.noNameLabel, origin: service.nameOrigin, priority: ContactPriority.androidXML) }
         }
-        if usesNoName { try writer.noteName(service: noName, name: MetaPlaceholder.noNameLabel, origin: service.nameOrigin, priority: ContactPriority.androidXML) }
 
         // Thread flags: where it came from, hidden-by-default for filtered threads and requests, a custom group name.
         if let tid = threadID {
@@ -654,10 +676,11 @@ public enum MetaImporter {
 
     /// Decides what the block is: text, a placeholder marker for media or a link, a system line, a call or an unsent message.
     @discardableResult
-    static func classify(_ b: MetaBlock, senderLabel: String?, isMe: Bool = false, englishInstagramLines: Bool = false, into p: inout Pending) -> InstagramSystemLines.Result? {
+    static func classify(_ b: MetaBlock, senderLabel: String?, isMe: Bool = false, englishInstagramLines: Bool = false, inGroup: Bool = false,
+                         into p: inout Pending) -> InstagramSystemLines.Result? {
         var text = b.text
         if let t = InstagramSystemLines.translate(text, actor: senderLabel, isMe: isMe)
-                    ?? (englishInstagramLines ? InstagramSystemLines.translateEnglish(text, actor: senderLabel, isMe: isMe) : nil) {
+                    ?? (englishInstagramLines ? InstagramSystemLines.translateEnglish(text, actor: senderLabel, isMe: isMe, inGroup: inGroup) : nil) {
             p.kind = t.kind
             p.note = b.callDetail.map { t.note + " (" + $0 + ")" } ?? t.note
             return t
@@ -742,6 +765,21 @@ public enum MetaImporter {
 
     static func offsetString(_ secs: Int) -> String {
         (secs < 0 ? "-" : "+") + String(format: "%02d:%02d", abs(secs) / 3600, abs(secs) % 3600 / 60)
+    }
+
+    /// "range|<since ms>|<until ms>" or "whole" -> words for an error.
+    static func describeRange(_ r: String) -> String {
+        if r == "whole" { return "no --since/--until" }
+        let p = r.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+        func day(_ ms: String) -> String? {
+            guard let v = Int64(ms) else { return nil }
+            let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; f.timeZone = LocalZone.current(); f.locale = Locale(identifier: "en_US_POSIX")
+            return f.string(from: Date(timeIntervalSince1970: Double(v) / 1000))
+        }
+        var parts: [String] = []
+        if p.count > 1, let d = day(p[1]) { parts.append("--since \(d)") }
+        if p.count > 2, let v = Int64(p[2]) { parts.append("--until \(day(String(v - 1)) ?? p[2])") }
+        return parts.isEmpty ? r : parts.joined(separator: " ")
     }
 
     static func metaValue(_ db: Database, _ key: String) throws -> String? {

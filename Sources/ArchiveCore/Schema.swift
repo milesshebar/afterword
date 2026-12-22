@@ -236,7 +236,8 @@ public enum Schema {
             // Real Instagram usernames (see InstagramUsernames). The export never pairs a display name with a username, so each
             // Instagram handle gets zero or one *inferred* username with a confidence ('high' is shown as "@user", 'low' only as
             // "possible @user") and the method that found it. Purely additive: handle.id and handle.normalized, which people.sqlite
-            // and the reject keys refer to, are never touched. Replaced wholesale by `archivectl ig-usernames`.
+            // and the reject keys refer to, are never touched. Written by an Instagram import and
+            // `archivectl ig-usernames` for the handles that export resolves; other rows are kept (a high username stays on one handle).
             """
             CREATE TABLE IF NOT EXISTS handle_username (
                 handle_id INTEGER PRIMARY KEY REFERENCES handle(id) ON DELETE CASCADE,

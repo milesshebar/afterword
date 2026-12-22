@@ -331,6 +331,7 @@ public enum InstagramUsernames {
         public var legacyAliasesRemoved = 0
         public var keptFromEarlier = 0           // handles this export does not resolve: their stored username is left as it was
         public var refusedEmptyPool = false      // the export lists no usernames at all: no username is replaced (aliases still go)
+        public var olderHighDemoted = 0          // kept rows whose username this export gives high to another handle: made low
         public var written = false
     }
 
@@ -398,10 +399,21 @@ public enum InstagramUsernames {
         // account left the follower lists, changed its username, was deleted), keeps what an earlier export found.
         let seen = results.map(\.0)
         let seenSet = Set(seen)
-        let stored = try db.prepare("SELECT u.handle_id FROM handle_username u JOIN handle h ON h.id = u.handle_id WHERE h.kind = 'instagram-user'")
-        while try stored.step() { if !seenSet.contains(stored.int(0)) { report.keptFromEarlier += 1 } }
+        // A username stays high on one handle only (posts and comments find their author by it). When this export gives it high to
+        // a handle, an older handle keeping it high from an earlier export is the same account under its earlier name: it keeps the
+        // username as low ("possible @user"), and the current name has it high.
+        let highNow = Set(results.filter { $0.1.confidence == .high }.map { $0.1.username.lowercased() })
+        var demote: [Int64] = []
+        let stored = try db.prepare("SELECT u.handle_id, u.username, u.confidence FROM handle_username u JOIN handle h ON h.id = u.handle_id WHERE h.kind = 'instagram-user'")
+        while try stored.step() {
+            let id = stored.int(0)
+            if seenSet.contains(id) { continue }
+            report.keptFromEarlier += 1
+            if stored.string(2) == IGConfidence.high.rawValue, highNow.contains((stored.string(1) ?? "").lowercased()) { demote.append(id) }
+        }
         stored.reset()
         report.refusedEmptyPool = pool.count == 0
+        if !report.refusedEmptyPool { report.olderHighDemoted = demote.count }
         guard write else { return report }
 
         try db.transaction {
@@ -413,6 +425,8 @@ public enum InstagramUsernames {
                     ins.bind(1, id).bind(2, m.username).bind(3, m.confidence.rawValue).bind(4, m.method)
                     try ins.run()
                 }
+                let low = try db.prepare("UPDATE handle_username SET confidence = 'low', method = method || '+renamed' WHERE handle_id = ?")
+                for id in demote { low.bind(1, id); try low.run() }
             }
             // The folder slug used to be stored as a "username" alias; it was the display name, not a handle.
             try db.exec("DELETE FROM contact_name WHERE origin = 'instagram-username'")

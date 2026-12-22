@@ -11,7 +11,7 @@ archivectl: \(Product.name) command line
 usage: archivectl [--archive <dir>] <command> [options]
 
 commands:
-  import [--origin <label>] [--me <name>] [--fb-zone <IANA zone>] [--separate-account <username>] [--until <YYYY-MM-DD>] [--since <YYYY-MM-DD>] [--skip-known] [--add-only] [--place-orphans] [--hold <file>] [--ledger <file>] [--attachments <dir>] <path...>
+  import [--origin <label>] [--me <name>] [--fb-zone <IANA zone>] [--separate-account <username>] [--until <YYYY-MM-DD>] [--since <YYYY-MM-DD>] [--allow-other-range] [--skip-known] [--add-only] [--place-orphans] [--hold <file>] [--ledger <file>] [--attachments <dir>] <path...>
                                         import SMS Backup & Restore XML exports, unencrypted iPhone backup folders, and Meta
                                         "Download your information" HTML exports (Facebook Messenger, Instagram; the export's
                                         root folder, detected by your_facebook_activity/ or your_instagram_activity/).
@@ -27,6 +27,8 @@ commands:
                                         header's fixed offset (some exports state UTC-05:00 in the header but print every time in Eastern with DST)
                                         --since / --until YYYY-MM-DD also limit a Meta export to the messages from the start of --since to the
                                         end of --until (local time or $\(LocalZone.environmentKey)); the rest are counted, not stored
+                                        a Meta export once imported with one range is refused with another or none (it would read every
+                                        folder again); --allow-other-range reads it anyway
                                         A Messages chat.db snapshot (sqlite3 ~/Library/Messages/chat.db ".backup <copy>") is detected by its
                                         tables; --until YYYY-MM-DD (inclusive, local time or $\(LocalZone.environmentKey)) is the cutoff, and a later run with a later
                                         cutoff adds only what came after; --attachments <dir> (default ~/Library/Messages/Attachments)
@@ -219,7 +221,7 @@ func printUsernameReport(_ r: InstagramUsernames.Report, prefix: String = "") {
     let methods = r.byMethod.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
     print("\(prefix)Instagram usernames: \(r.high) high, \(r.low) low, \(r.none) none of \(named) named handles (+\(r.placeholders) deleted accounts, no identity); pool \(r.poolUsernames) usernames\(own)")
     print("\(prefix)  by method: \(methods)   story conflicts flagged \(r.storyConflicts); dropped: \(r.duplicateHighDropped) duplicate-high, \(r.lowDroppedForHigh) low shadowed by a high")
-    let kept = "; earlier usernames kept for \(r.keptFromEarlier) handles this export does not resolve"
+    let kept = "; earlier usernames kept for \(r.keptFromEarlier) handles this export does not resolve, \(r.olderHighDemoted) of them made low (now high on the account's current name)"
     if r.refusedEmptyPool { print("\(prefix)  usernames NOT replaced: the export lists none (no follower lists read); folder-slug aliases \(r.written ? "removed" : "that would be removed"): \(r.legacyAliasesRemoved)"); return }
     print("\(prefix)  " + (r.written ? "stored\(kept); folder-slug aliases removed: \(r.legacyAliasesRemoved)" : "dry run, nothing stored\(kept) (\(r.legacyAliasesRemoved) folder-slug aliases would be removed)"))
 }
@@ -293,6 +295,8 @@ do {
             _ = try MacChatDBImporter.endOfDayMs(until!)
             args.removeSubrange(i...(i + 1))
         }
+        var allowOtherRange = false
+        if let i = args.firstIndex(of: "--allow-other-range") { allowOtherRange = true; args.remove(at: i) }
         var since: String?
         if let i = args.firstIndex(of: "--since") {
             guard i + 1 < args.count else { eprint("--since needs YYYY-MM-DD"); exit(2) }
@@ -353,6 +357,7 @@ do {
                     let rep = try MetaImporter.importExport(at: f, service: service, into: db, root: root, options: try { var o = MetaImportOptions(me: me); o.facebookZone = fbZone; o.separateAccount = separateAccount
                                                               o.sinceMs = try since.map { try MacChatDBImporter.startOfDayMs($0) }
                                                               o.untilMs = try until.map { try MacChatDBImporter.endOfDayMs($0) }
+                                                              o.allowOtherRange = allowOtherRange
                                                               return o }(), origin: origin) { p in
                         if p.foldersDone % 50 == 0 || p.foldersDone == p.foldersTotal { eprint("  \(p.foldersDone)/\(p.foldersTotal) threads  \(p.messages) messages") }
                     }

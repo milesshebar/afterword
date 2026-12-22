@@ -18,9 +18,10 @@ private func thread(_ root: URL, _ folder: String, other: String, category: Stri
         participants: [other, "Test Me"], title: other, msgs.reversed().map { MetaJSONFixtures.msg($0.0, $0.1, $0.2) })])
 }
 
-private func importIG(_ root: URL, _ t: TestArchive, since: Int64? = nil) throws -> MetaImportReport {
+private func importIG(_ root: URL, _ t: TestArchive, since: Int64? = nil, allowOtherRange: Bool = false) throws -> MetaImportReport {
     var o = MetaImportOptions(me: "Test Me")
     o.sinceMs = since
+    o.allowOtherRange = allowOtherRange
     return try MetaImporter.importExport(at: root, service: .instagram, into: t.db, root: t.root, options: o)
 }
 
@@ -35,12 +36,18 @@ private func importIG(_ root: URL, _ t: TestArchive, since: Int64? = nil) throws
         #expect(r.stats.inserted == 1 && r.stats.outsideRange == 3 && r.stats.emptySkipped == 0)
         #expect(try q(t.db, "SELECT count(*) FROM message") == 1)
         #expect(try qs(t.db, "SELECT body FROM message") == "new one")
-        // a thread with nothing in range is never opened
+        // a thread with nothing in range is never opened, and its person gets no handle or name
         #expect(try q(t.db, "SELECT count(*) FROM thread") == 1)
+        #expect(try q(t.db, "SELECT count(*) FROM handle WHERE normalized = 'ig:bob ex'") == 0)
+        #expect(try q(t.db, "SELECT count(*) FROM contact_name") == 1)
         // the same limit again is the same import
         #expect(try importIG(ex, t, since: t0 + day).status == .alreadyImported)
-        // without the limit it is another import of the folders: the older messages come in, the newer one is linked
-        let all = try importIG(ex, t)
+        // without the limit, or with another, it would read every folder again: refused, and nothing is written
+        #expect(throws: ArchiveError.self) { try importIG(ex, t) }
+        #expect(throws: ArchiveError.self) { try importIG(ex, t, since: t0 + 2 * day) }
+        #expect(try q(t.db, "SELECT count(*) FROM message") == 1)
+        // asked for, it is another import of the folders: the older messages come in, the newer one is linked
+        let all = try importIG(ex, t, allowOtherRange: true)
         #expect(all.status == .imported && all.stats.inserted == 3 && all.stats.duplicates == 1 && all.stats.outsideRange == 0)
         #expect(try ArchiveVerifier.run(db: t.db, root: t.root).passed)
     }
@@ -54,6 +61,18 @@ private func importIG(_ root: URL, _ t: TestArchive, since: Int64? = nil) throws
         let r = try MetaImporter.importExport(at: ex, service: .instagram, into: t.db, root: t.root, options: o)
         #expect(r.stats.inserted == 1 && r.stats.outsideRange == 1)
         #expect(try qs(t.db, "SELECT body FROM message") == "before")
+    }
+
+    @Test func anExportImportedWholeCanStillBeImportedWhole() throws {
+        let t = try TestArchive(); defer { t.cleanup() }
+        let ex = Fixtures.tempDir("igwhole"); defer { try? FileManager.default.removeItem(at: ex) }
+        thread(ex, "alice_11", other: "Alice Ex", [("Alice Ex", t0, "one")])
+        _ = try importIG(ex, t)
+        #expect(try importIG(ex, t).status == .alreadyImported)
+        // a whole import records nothing, so a later limited one of the same export is not refused
+        #expect(try importIG(ex, t, since: t0 + day).status == .imported)
+        // and the whole import, done already, is still recognised as done rather than refused
+        #expect(try importIG(ex, t).status == .alreadyImported)
     }
 }
 
@@ -192,6 +211,19 @@ private func importIG(_ root: URL, _ t: TestArchive, since: Int64? = nil) throws
         #expect(try qs(t.db, "SELECT username FROM handle_username u JOIN handle h ON h.id = u.handle_id WHERE h.normalized = 'ig:quiet person'") == "quiet.person")
     }
 
+    @Test func aUsernameNowHighOnTheCurrentNameIsMadeLowOnTheEarlierOne() throws {
+        let t = try TestArchive(); defer { t.cleanup() }
+        let ex = export(["Dana Ford"]); defer { try? FileManager.default.removeItem(at: ex) }
+        // an earlier export called the same account "Dana F" and resolved it high
+        try t.db.exec("INSERT INTO handle(raw, normalized, kind) VALUES ('Dana F', 'ig:dana f', 'instagram-user')")
+        try t.db.exec("INSERT INTO handle_username(handle_id, username, confidence, method) SELECT id, 'dana.ford', 'high', 'story' FROM handle WHERE normalized = 'ig:dana f'")
+        let r = try #require(try importIG(ex, t).usernames)
+        #expect(r.olderHighDemoted == 1 && r.keptFromEarlier == 1)
+        #expect(try q(t.db, "SELECT count(*) FROM handle_username WHERE username = 'dana.ford' AND confidence = 'high'") == 1)
+        #expect(try qs(t.db, "SELECT confidence || ' ' || method FROM handle_username u JOIN handle h ON h.id = u.handle_id WHERE h.normalized = 'ig:dana f'") == "low story+renamed")
+        #expect(try qs(t.db, "SELECT h.normalized FROM handle_username u JOIN handle h ON h.id = u.handle_id WHERE u.confidence = 'high'") == "ig:dana ford")
+    }
+
     @Test func anExportWithNoListsReplacesNoUsername() throws {
         let t = try TestArchive(); defer { t.cleanup() }
         let ex = export(["Dana Ford"], lists: false); defer { try? FileManager.default.removeItem(at: ex) }
@@ -205,15 +237,19 @@ private func importIG(_ root: URL, _ t: TestArchive, since: Int64? = nil) throws
 
 @Suite struct InstagramGroupLikeLineTests {
     @Test func aGroupChatsUsernameLikeLinesBecomeTheSendersNotes() {
-        #expect(InstagramSystemLines.translateEnglish("some.user liked a message", actor: "Some User")
+        #expect(InstagramSystemLines.translateEnglish("some.user liked a message", actor: "Some User", inGroup: true)
                 == .init(kind: "system", note: "Some User liked a message", fallback: false))
-        #expect(InstagramSystemLines.translateEnglish("some_user9 reacted \u{1F602} to a message", actor: "Some User")
+        #expect(InstagramSystemLines.translateEnglish("some_user9 reacted \u{1F602} to a message", actor: "Some User", inGroup: true)
                 == .init(kind: "system", note: "Some User reacted \u{1F602} to a message", fallback: false))
-        #expect(InstagramSystemLines.translateEnglish("me.myself liked a message", actor: "Test Me", isMe: true)
+        #expect(InstagramSystemLines.translateEnglish("me.myself liked a message", actor: "Test Me", isMe: true, inGroup: true)
                 == .init(kind: "system", note: "You liked a message", fallback: false))
         // a sentence is not a like line
-        #expect(InstagramSystemLines.translateEnglish("everyone liked a message I sent", actor: "Some User") == nil)
-        #expect(InstagramSystemLines.translateEnglish("Some User liked a message", actor: "Some User") == nil)
+        #expect(InstagramSystemLines.translateEnglish("everyone liked a message I sent", actor: "Some User", inGroup: true) == nil)
+        #expect(InstagramSystemLines.translateEnglish("Some User liked a message", actor: "Some User", inGroup: true) == nil)
+        #expect(InstagramSystemLines.translateEnglish("she liked a message", actor: "Some User", inGroup: true) == nil)
+        #expect(InstagramSystemLines.translateEnglish("someone reacted \u{1F602} to a message", actor: "Some User", inGroup: true) == nil)
+        // outside a group chat the line is what someone wrote
+        #expect(InstagramSystemLines.translateEnglish("some.user liked a message", actor: "Some User") == nil)
     }
 
     @Test func theyAreStoredAsSystemLinesOnImport() throws {
@@ -228,5 +264,13 @@ private func importIG(_ root: URL, _ t: TestArchive, since: Int64? = nil) throws
         #expect(try q(t.db, "SELECT count(*) FROM message WHERE kind = 'system' AND body IS NULL") == 2)
         #expect(try qs(t.db, "SELECT note FROM message WHERE ts_ms = \(t0 + 1000)") == "Ann Ex liked a message")
         #expect(try qs(t.db, "SELECT note FROM message WHERE ts_ms = \(t0 + 2000)") == "Bo Ex reacted \u{2764}\u{FE0F} to a message")
+    }
+    @Test func aOneToOneChatKeepsSuchALineAsText() throws {
+        let t = try TestArchive(); defer { t.cleanup() }
+        let ex = Fixtures.tempDir("igone"); defer { try? FileManager.default.removeItem(at: ex) }
+        thread(ex, "annex_52", other: "Ann Ex", [("Ann Ex", t0, "mo.friend liked a message")])
+        _ = try importIG(ex, t)
+        #expect(try qs(t.db, "SELECT body FROM message") == "mo.friend liked a message")
+        #expect(try q(t.db, "SELECT count(*) FROM message WHERE kind = 'system'") == 0)
     }
 }
