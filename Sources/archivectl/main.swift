@@ -25,6 +25,8 @@ commands:
                                         own messages are stored as that account's, never as yours (--me, else the archive's stored name, is you)
                                         --fb-zone <zone> (e.g. America/New_York) reads a Facebook export's times in that zone with DST instead of the page
                                         header's fixed offset (some exports state UTC-05:00 in the header but print every time in Eastern with DST)
+                                        --since / --until YYYY-MM-DD also limit a Meta export to the messages from the start of --since to the
+                                        end of --until (local time or $\(LocalZone.environmentKey)); the rest are counted, not stored
                                         A Messages chat.db snapshot (sqlite3 ~/Library/Messages/chat.db ".backup <copy>") is detected by its
                                         tables; --until YYYY-MM-DD (inclusive, local time or $\(LocalZone.environmentKey)) is the cutoff, and a later run with a later
                                         cutoff adds only what came after; --attachments <dir> (default ~/Library/Messages/Attachments)
@@ -217,7 +219,9 @@ func printUsernameReport(_ r: InstagramUsernames.Report, prefix: String = "") {
     let methods = r.byMethod.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")
     print("\(prefix)Instagram usernames: \(r.high) high, \(r.low) low, \(r.none) none of \(named) named handles (+\(r.placeholders) deleted accounts, no identity); pool \(r.poolUsernames) usernames\(own)")
     print("\(prefix)  by method: \(methods)   story conflicts flagged \(r.storyConflicts); dropped: \(r.duplicateHighDropped) duplicate-high, \(r.lowDroppedForHigh) low shadowed by a high")
-    print("\(prefix)  " + (r.written ? "stored; folder-slug aliases removed: \(r.legacyAliasesRemoved)" : "dry run, nothing stored (\(r.legacyAliasesRemoved) folder-slug aliases would be removed)"))
+    let kept = "; earlier usernames kept for \(r.keptFromEarlier) handles this export does not resolve"
+    if r.refusedEmptyPool { print("\(prefix)  usernames NOT replaced: the export lists none (no follower lists read); folder-slug aliases \(r.written ? "removed" : "that would be removed"): \(r.legacyAliasesRemoved)"); return }
+    print("\(prefix)  " + (r.written ? "stored\(kept); folder-slug aliases removed: \(r.legacyAliasesRemoved)" : "dry run, nothing stored\(kept) (\(r.legacyAliasesRemoved) folder-slug aliases would be removed)"))
 }
 
 enum ImportInput {
@@ -346,7 +350,10 @@ do {
             do {
                 switch input {
                 case .meta(let f, let service):
-                    let rep = try MetaImporter.importExport(at: f, service: service, into: db, root: root, options: { var o = MetaImportOptions(me: me); o.facebookZone = fbZone; o.separateAccount = separateAccount; return o }(), origin: origin) { p in
+                    let rep = try MetaImporter.importExport(at: f, service: service, into: db, root: root, options: try { var o = MetaImportOptions(me: me); o.facebookZone = fbZone; o.separateAccount = separateAccount
+                                                              o.sinceMs = try since.map { try MacChatDBImporter.startOfDayMs($0) }
+                                                              o.untilMs = try until.map { try MacChatDBImporter.endOfDayMs($0) }
+                                                              return o }(), origin: origin) { p in
                         if p.foldersDone % 50 == 0 || p.foldersDone == p.foldersTotal { eprint("  \(p.foldersDone)/\(p.foldersTotal) threads  \(p.messages) messages") }
                     }
                     let s = rep.stats
@@ -360,7 +367,7 @@ do {
                       thread folders \(s.threadFolders): imported \(s.foldersImported), already there \(s.foldersSkipped)   by origin \(s.foldersByOrigin.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", "))
                       pages \(s.files)   message blocks \(s.blocks)   new rows \(s.inserted) (by origin \(s.messagesByOrigin.sorted { $0.key < $1.key }.map { "\($0.key) \($0.value)" }.joined(separator: ", ")))   duplicates (linked, kept) \(s.duplicates)
                       system \(s.system)   calls \(s.calls)   unsent \(s.unsent)   reactions \(s.reactions)   emoji-only \(s.emojiOnly)   repeated across pages \(s.repeatedAcrossFiles)
-                      skipped     empty \(s.emptySkipped)   bad date \(s.badDate)   unattributed sender \(s.unattributed)   order inversions \(s.inversions)
+                      skipped     empty \(s.emptySkipped)   bad date \(s.badDate)   unattributed sender \(s.unattributed)   order inversions \(s.inversions)   outside --since/--until \(s.outsideRange)
                       groups by the export's say (every other member one anonymous name) \(s.groupsByExport)   no-name lines under "No name" \(s.noNameLines)
                       attachments \(s.attachments)   missing \(s.mediaMissing)   payload \(fmtBytes(Int64(s.mediaBytes)))   newly stored \(s.mediaNewFiles) files / \(fmtBytes(Int64(s.mediaNewBytes)))
                       dates       \(day(s.firstTsMs)) -> \(day(s.lastTsMs))   hidden-by-default threads \(s.hiddenThreads)

@@ -51,14 +51,23 @@ public enum InstagramSystemLines {
     }
 
     private static let reactedEnglish = regex(#"^Reacted (.+?) to your message$"#)
+    // A group chat's lines name the actor by username: "some.user liked a message", "some.user reacted 😂 to a message".
+    private static let groupLikedEnglish = regex(#"^[a-z0-9._]+ liked a message$"#)
+    private static let groupReactedEnglish = regex(#"^[a-z0-9._]+ reacted (.+?) to a message$"#)
 
-    /// The same lines as an English JSON export writes them ("Liked a message", "Reacted ❤️ to your message"), mapped to the notes
+    /// The same lines as an English JSON export writes them ("Liked a message", "Reacted ❤️ to your message", and in group chats
+    /// "<username> liked a message", "<username> reacted ❤️ to a message"), mapped to the notes
     /// `translate` gives the Burmese ones, so an export in either form stores the same rows. Nil for anything else.
     public static func translateEnglish(_ raw: String, actor senderName: String?, isMe: Bool = false) -> Result? {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let who = isMe ? "You" : (senderName ?? "Someone")
         if text == "Liked a message" { return Result(kind: "system", note: "\(who) liked a message", fallback: false) }
         if let emoji = capture(reactedEnglish, text) { return Result(kind: "system", note: "\(who) reacted \(emoji) to your message", fallback: false) }
+        // the group form's username is the sender's own: the note names them by the display name, as the other lines do
+        if groupLikedEnglish.firstMatch(in: text, range: NSRange(location: 0, length: (text as NSString).length)) != nil {
+            return Result(kind: "system", note: "\(who) liked a message", fallback: false)
+        }
+        if let emoji = capture(groupReactedEnglish, text) { return Result(kind: "system", note: "\(who) reacted \(emoji) to a message", fallback: false) }
         return nil
     }
 

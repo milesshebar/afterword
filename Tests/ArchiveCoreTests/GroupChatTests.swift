@@ -166,8 +166,10 @@ private func anonymousGroupLines() -> [MetaFixtures.Msg] {
                 .init(sender: "Robin Example", text: "hello there", time: "Oct 02, 2009 8:00:00 am"), .init(sender: "Test Me", text: "hi", time: "Oct 02, 2009 8:01:00 am")])])
         _ = try MetaImporter.importExport(at: ex1, service: .messenger, into: t.db, root: t.root)
         let first = try q(t.db, "SELECT id FROM thread")
-        // an earlier importer made a one-to-one copy from a later export where Robin had gone anonymous too
+        // an earlier importer made a one-to-one copy from a later export where Robin had gone anonymous too (it knew the folder
+        // neither by the thread's id nor by the folder's source row, which today's importer reads)
         try t.db.exec("UPDATE thread SET external_id = 'elsewhere' WHERE id = \(first)")
+        try t.db.exec("UPDATE source SET path = 'elsewhere' WHERE kind = 'messenger-thread'")
         let ex2 = export(); defer { try? FileManager.default.removeItem(at: ex2) }
         MetaFixtures.writeThread(root: ex2, activity: fb, folder: "robin_9501", pages: [
             MetaFixtures.fbPage(title: "Robin", [

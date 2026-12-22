@@ -5,8 +5,9 @@ import Foundation
 // The export never pairs a display name with a username. A thread folder is `<slug>_<threadid>` where the slug is the lowercased
 // display name with punctuation stripped, so it is *not* a handle. Real usernames appear only in the follower / following lists
 // (`connections/followers_and_following/*.html`) and in story links inside messages (`instagram.com/stories/<user>/<id>`, which name
-// the story's owner). So a username is inferred by comparing a display name with the pool of usernames the export lists, and is
-// stored with a confidence and the method that found it. Handle identity (handle.id / handle.normalized) is never touched.
+// the story's owner); an export made in JSON has the same lists as `*.json`. So a username is inferred by comparing a display name
+// with the pool of usernames the export lists, and is stored with a confidence and the method that found it. Handle identity
+// (handle.id / handle.normalized) is never touched.
 
 public enum IGConfidence: String, Sendable, Equatable { case high, low }
 
@@ -182,11 +183,40 @@ public enum InstagramUsernames {
         var all: [String] = []
         let dir = exportRoot.appendingPathComponent("connections/followers_and_following")
         for f in listFiles {
-            guard let d = try? Data(contentsOf: dir.appendingPathComponent(f), options: .mappedIfSafe) else { continue }
             // Only the anchors: a link element's href, not the text around it.
-            all += anchorHrefUsernames(d)
+            if let d = try? Data(contentsOf: dir.appendingPathComponent(f), options: .mappedIfSafe) { all += anchorHrefUsernames(d) }
+            // The JSON export's list of the same name.
+            let json = dir.appendingPathComponent((f as NSString).deletingPathExtension + ".json")
+            if let d = try? Data(contentsOf: json, options: .mappedIfSafe), let obj = try? JSONSerialization.jsonObject(with: d) {
+                all += jsonListUsernames(obj)
+            }
         }
         return IGUsernamePool(all)
+    }
+
+    /// The usernames in one JSON list: profile links (`"href"`, as in followers and following) and `"Username"` values (the
+    /// label/value records of close friends, favorites, follow requests, unfollowed profiles). Any other text is ignored.
+    static func jsonListUsernames(_ v: Any) -> [String] {
+        var out: [String] = []
+        func walk(_ v: Any) {
+            if let d = v as? [String: Any] {
+                if let h = d["href"] as? String, let u = username(fromHref: h) { out.append(u) }
+                if (d["label"] as? String) == "Username", let u = (d["value"] as? String).flatMap(plainUsername) { out.append(u) }
+                for x in d.values { walk(x) }
+            } else if let a = v as? [Any] {
+                for x in a { walk(x) }
+            }
+        }
+        walk(v)
+        return out
+    }
+
+    /// A username as written on its own (letters, digits, `.` and `_`), lowercased; nil for anything else.
+    static func plainUsername(_ s: String) -> String? {
+        let u = s.trimmingCharacters(in: .whitespaces).lowercased()
+        guard !u.isEmpty, u.unicodeScalars.allSatisfy({ ($0.value >= 97 && $0.value <= 122) || ($0.value >= 48 && $0.value <= 57) || $0 == "." || $0 == "_" })
+        else { return nil }
+        return u
     }
 
     /// Every profile link's username in one list page.
@@ -205,7 +235,17 @@ public enum InstagramUsernames {
 
     /// The export owner's own username (personal_information.html: `Username<div><div>NAME</div>`), nil when not found.
     public static func selfUsername(exportRoot: URL) -> String? {
-        let u = exportRoot.appendingPathComponent("personal_information/personal_information/personal_information.html")
+        let dir = exportRoot.appendingPathComponent("personal_information/personal_information")
+        // JSON: {"profile_user": [{"string_map_data": {"Username": {"value": NAME}}}]}
+        if let d = try? Data(contentsOf: dir.appendingPathComponent("personal_information.json"), options: .mappedIfSafe),
+           let obj = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+           let users = obj["profile_user"] as? [[String: Any]] {
+            for p in users {
+                if let m = p["string_map_data"] as? [String: Any], let un = m["Username"] as? [String: Any],
+                   let v = (un["value"] as? String).flatMap(plainUsername) { return v }
+            }
+        }
+        let u = dir.appendingPathComponent("personal_information.html")
         guard let d = try? Data(contentsOf: u, options: .mappedIfSafe) else { return nil }
         let text = String(decoding: d, as: UTF8.self)
         guard let r = text.range(of: "Username<div><div>") else { return nil }
@@ -289,11 +329,16 @@ public enum InstagramUsernames {
         public var duplicateHighDropped = 0      // assignments removed because one username was high on 2+ handles
         public var lowDroppedForHigh = 0         // low assignments removed because the username is high on another handle
         public var legacyAliasesRemoved = 0
+        public var keptFromEarlier = 0           // handles this export does not resolve: their stored username is left as it was
+        public var refusedEmptyPool = false      // the export lists no usernames at all: no username is replaced (aliases still go)
         public var written = false
     }
 
-    /// Resolves usernames for every Instagram handle in `db` from the export and stores them (`handle_username` is replaced for
-    /// Instagram handles; the old folder-slug aliases are removed). With `write: false` nothing is changed.
+    /// Resolves usernames for the Instagram handles this export names and stores them: a handle it resolves gets its
+    /// `handle_username` row replaced, while a handle it does not name (a chat it no longer holds, an account renamed since an earlier
+    /// export) or cannot resolve today (gone from the follower lists) keeps what an earlier export gave it. An export that lists no
+    /// usernames at all (no follower lists read) replaces no username. The old folder-slug aliases are removed. With `write: false`
+    /// nothing is changed.
     @discardableResult
     public static func apply(exportRoot: URL, into db: Database, me: String? = nil, write: Bool = true) throws -> Report {
         if write { try Schema.migrate(db) }
@@ -349,14 +394,25 @@ public enum InstagramUsernames {
         }
         report.none = named - results.count
         report.legacyAliasesRemoved = Int(try db.scalarInt("SELECT count(*) FROM contact_name WHERE origin = 'instagram-username'"))
+        // Only a handle this export resolves gets its row replaced: one it does not name, or names but cannot resolve today (the
+        // account left the follower lists, changed its username, was deleted), keeps what an earlier export found.
+        let seen = results.map(\.0)
+        let seenSet = Set(seen)
+        let stored = try db.prepare("SELECT u.handle_id FROM handle_username u JOIN handle h ON h.id = u.handle_id WHERE h.kind = 'instagram-user'")
+        while try stored.step() { if !seenSet.contains(stored.int(0)) { report.keptFromEarlier += 1 } }
+        stored.reset()
+        report.refusedEmptyPool = pool.count == 0
         guard write else { return report }
 
         try db.transaction {
-            try db.exec("DELETE FROM handle_username WHERE handle_id IN (SELECT id FROM handle WHERE kind = 'instagram-user')")
-            let ins = try db.prepare("INSERT INTO handle_username(handle_id, username, confidence, method) VALUES (?,?,?,?)")
-            for (id, m) in results {
-                ins.bind(1, id).bind(2, m.username).bind(3, m.confidence.rawValue).bind(4, m.method)
-                try ins.run()
+            if !report.refusedEmptyPool {
+                let del = try db.prepare("DELETE FROM handle_username WHERE handle_id = ?")
+                for id in seen { del.bind(1, id); try del.run() }
+                let ins = try db.prepare("INSERT INTO handle_username(handle_id, username, confidence, method) VALUES (?,?,?,?)")
+                for (id, m) in results {
+                    ins.bind(1, id).bind(2, m.username).bind(3, m.confidence.rawValue).bind(4, m.method)
+                    try ins.run()
+                }
             }
             // The folder slug used to be stored as a "username" alias; it was the display name, not a handle.
             try db.exec("DELETE FROM contact_name WHERE origin = 'instagram-username'")

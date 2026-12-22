@@ -32,6 +32,12 @@ public struct MetaImportOptions: Sendable {
     /// stored as groups of the account and them (so they never join my own one-to-one threads), titled "<title> (<account>)". The
     /// stored `<service>.me` and the Instagram usernames are left alone.
     public var separateAccount: String?
+    /// Only messages at or after this instant (Unix ms) are stored (`import --since`, the start of a day); earlier ones are counted
+    /// as outside the range. For a newer export whose older part an earlier export already brought in, so its copies of those
+    /// messages (which a JSON export words differently from an HTML one) are never compared at all.
+    public var sinceMs: Int64?
+    /// Only messages before this instant (Unix ms; `import --until`, the end of a day) are stored.
+    public var untilMs: Int64?
     public init(me: String? = nil) { self.me = me }
 }
 
@@ -54,6 +60,7 @@ public struct MetaImportStats: Codable, Equatable, Sendable {
     public var mediaBytes = 0               // bytes of attachment payloads referenced
     public var mediaNewBytes = 0, mediaNewFiles = 0
     public var emptySkipped = 0             // blocks with no text, media, link or call detail (removed content)
+    public var outsideRange = 0             // blocks before --since or from --until on (not stored)
     public var badDate = 0
     public var unattributed = 0             // messages from a label-less sender that could not be named
     public var noNameLines = 0              // group lines with no sender name, kept under the thread's "No name" placeholder
@@ -172,6 +179,8 @@ public enum MetaImporter {
         for f in folders {
             // a separate account's import is another import of the folder than an owner's (the prefix is unchanged otherwise)
             var h = "meta-thread-v1|\(service.rawValue)|\(f.name)\n" + (options.separateAccount.map { "separate-account|\($0)\n" } ?? "")
+            // a date-limited import is another import of the folder than a whole one (a later run without the limit reads it again)
+            if options.sinceMs != nil || options.untilMs != nil { h += "range|\(options.sinceMs.map(String.init) ?? "")|\(options.untilMs.map(String.init) ?? "")\n" }
             var total: Int64 = 0
             for u in f.files {
                 let (hex, n) = try Hashing.sha256Hex(ofFile: u)
@@ -221,6 +230,7 @@ public enum MetaImporter {
 
         let store = MediaStore(root: root)
         let ctx = Context(service: service, exportRoot: exportRoot, me: me, meFold: ServiceHandle.foldName(me), options: options, store: store)
+        ctx.folderThreads = try priorFolderThreads(db: db, service: service, separateAccount: options.separateAccount)
         let existing = try db.prepare("SELECT 1 FROM source WHERE sha256 = ?")
         var messages = 0
         for (i, f) in folders.enumerated() {
@@ -280,6 +290,8 @@ public enum MetaImporter {
     final class Context {
         let service: MetaService, exportRoot: URL, me: String, meFold: String, options: MetaImportOptions, store: MediaStore
         var mediaCache: [String: AttachmentRecord?] = [:]
+        /// Folder id (as stored: `<account>/<id>` for a separate account) -> the thread an earlier import put that folder in.
+        var folderThreads: [String: Int64] = [:]
         init(service: MetaService, exportRoot: URL, me: String, meFold: String, options: MetaImportOptions, store: MediaStore) {
             self.service = service; self.exportRoot = exportRoot; self.me = me; self.meFold = meFold; self.options = options; self.store = store
         }
@@ -450,6 +462,8 @@ public enum MetaImporter {
                 if !b.hasTime { continue }                    // the participants line, "Mailbox thread", group-invite links: no time, no message
                 stats.blocks += 1
                 guard let ts = b.tsMs ?? MetaTime.parse(b.timeText).flatMap({ MetaTime.unixMs($0, zone: zone) }) else { stats.badDate += 1; continue }
+                if let s = ctx.options.sinceMs, ts < s { stats.outsideRange += 1; continue }
+                if let u = ctx.options.untilMs, ts >= u { stats.outsideRange += 1; continue }
                 let senderFold = b.sender.map { ServiceHandle.foldName($0) }
                 let isMe = senderFold == ctx.meFold
                 var p = Pending(tsMs: ts, senderFold: senderFold, isMe: isMe, body: nil, kind: nil, note: nil, media: b.media, reactions: b.reactions)
@@ -477,6 +491,9 @@ public enum MetaImporter {
         writer.groupKeySuffix = ext
         writer.groupExternalService = service.rawValue
         writer.forceGroup = isGroup
+        // A folder an earlier import read is that chat's thread, whatever the people in it are called now: an account renamed or
+        // deactivated since would otherwise open a new thread, or (renamed to a name another account has) join that account's.
+        writer.folderThread = ctx.folderThreads[ext]
         // A JSON page's exact time is up to a minute after an HTML copy's printed minute (Instagram prints minutes): look that far back.
         if pages.contains(where: { $0.file.isJSON }) { writer.matchEarlierMs = 60_000 }
         var participantHandles = others.map { person($0.name) }
@@ -553,6 +570,42 @@ public enum MetaImporter {
         let up = try db.prepare("UPDATE source SET stats_json = ? WHERE id = ?")
         up.bind(1, String(decoding: try JSONEncoder().encode(s), as: UTF8.self)).bind(2, sid)
         try up.run()
+    }
+
+    /// Every folder id an earlier import of this service read, mapped to the thread most of that folder's messages went into
+    /// (from the per-folder `source` rows, whose path ends in the folder name), else to the thread whose `external_id` it is (a
+    /// thread keeps only its first folder's id). A separate account's folders are only found by their `<account>/<id>` ids, and its
+    /// threads are never the owner's: a conversation both exports hold has the same folder id in each.
+    static func priorFolderThreads(db: Database, service: MetaService, separateAccount: String?) throws -> [String: Int64] {
+        var counts: [String: [Int64: Int64]] = [:]
+        if separateAccount == nil {
+            let st = try db.prepare("""
+                SELECT s.path, m.thread_id, count(*) FROM source s JOIN message m ON m.source_id = s.id JOIN thread t ON t.id = m.thread_id
+                WHERE s.kind = ? AND t.service = ? AND (t.external_id IS NULL OR instr(t.external_id, '/') = 0)
+                GROUP BY s.id, m.thread_id
+                """)
+            st.bind(1, service.sourceKind).bind(2, service.rawValue)
+            while try st.step() {
+                let name = URL(fileURLWithPath: st.string(0) ?? "").lastPathComponent
+                let id = String(name.split(separator: "_", omittingEmptySubsequences: true).last ?? Substring(name))
+                if id.isEmpty { continue }
+                counts[id, default: [:]][st.int(1), default: 0] += st.int(2)
+            }
+            st.reset()
+        }
+        var out: [String: Int64] = [:]
+        for (id, byThread) in counts {
+            out[id] = byThread.max { ($0.value, -$0.key) < ($1.value, -$1.key) }!.key   // most messages, then the older thread
+        }
+        let ext = try db.prepare("SELECT external_id, id FROM thread WHERE service = ? AND external_id IS NOT NULL ORDER BY id")
+        ext.bind(1, service.rawValue)
+        while try ext.step() {
+            guard let e = ext.string(0) else { continue }
+            let isAccounts = e.contains("/")
+            if separateAccount.map({ e.hasPrefix($0 + "/") }) ?? !isAccounts, out[e] == nil { out[e] = ext.int(1) }
+        }
+        ext.reset()
+        return out
     }
 
     // MARK: block -> message

@@ -195,6 +195,9 @@ public final class ArchiveWriter {
     /// When true, the thread `add` resolves from participants is a group even with one other participant: the source said so (a Meta
     /// export lists several people who all show as one anonymous name). Keyed and looked up like any group (`groupKeySuffix`).
     public var forceGroup = false
+    /// When set, `threadID(for:)` uses this thread and adds the participants to it as members, without looking up their key: the
+    /// Meta importers pass the thread an earlier import put the same folder in (the chat's own id outranks the people's names).
+    public var folderThread: Int64?
     /// When set, `add` writes into this existing thread and does not resolve participants (the 2011 Facebook export's
     /// importer uses it to put a missing first message into the thread the archive already holds for that conversation).
     public var threadOverride: Int64?
@@ -233,6 +236,14 @@ public final class ArchiveWriter {
         let group = handles.count > 1 || forceGroup
         var key = ThreadKey.key(for: handles.map { $0.normalized })
         if let suffix = groupKeySuffix, group { key += "|" + suffix }
+        if let t = folderThread {
+            let cacheKey = "folder:\(t)|" + key
+            if threadCache[cacheKey] == nil {
+                for h in handles { insMember.bind(1, t).bind(2, h.id); try insMember.run() }
+                threadCache[cacheKey] = t
+            }
+            return t
+        }
         if let t = threadCache[key] { return t }
         selThread.bind(1, key)
         if try selThread.step() {
