@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/afterword.jpg" alt="Afterword on the Mac, in a browser and on a phone" width="800"></p>
+
 # Afterword
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
