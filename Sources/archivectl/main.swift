@@ -39,7 +39,10 @@ commands:
                                         --hold <file> leaves out the guids listed (one per line); --ledger <file> writes one TSV line per row
                                         A row in Recently Deleted takes its chat from chat_recoverable_message_join. --place-orphans (chat.db) keeps
                                         rows with no chat and no handle (deleted messages the phone kept): a reply goes into the conversation of
-                                        the message it replies to (thread_originator_guid), the rest into one "Recipient unknown" thread; a later snapshot that places one moves it
+                                        the message it replies to (thread_originator_guid); one that nothing else places goes by who answered it, the
+                                        conversation holding the replies to it, else the one-to-one chat with the one person who reacted to it (inferred:
+                                        its note says "placed by who answered", and import_ledger lists it with the evidence); the rest go into one
+                                        "Recipient unknown" thread; a later snapshot that names the conversation of one of those moves it
                                         A decrypted extract (a folder holding HomeDomain/Library/SMS/sms.db, as written by scripts/iphone-backup-stage.py
                                         under extracted/sms/) imports like a backup folder, attachments resolved from the same tree
                                         An unzipped Snapchat "My Data" export (json/chat_history.json + friends.json, chat_media/) is detected the same way:
@@ -460,7 +463,14 @@ do {
                         print("  add-only    held (matches an existing row) \(s.heldMatches)   left out by --hold \(s.heldByList)   tapbacks on old rows left out \(s.reactionsOnOldRowsLeftOut)")
                     }
                     if s.recoverableChat > 0 || s.placeOrphans == true {
-                        print("  undelete    chat from Recently Deleted \(s.recoverableChat)\(s.placeOrphans == true ? "   no chat or handle: placed by the reply's thread \(s.placedByReply), in \"\(MacChatDBImporter.recipientUnknownTitle)\" \(s.placedRecipientUnknown), moved out of it \(s.movedFromUnknown)" : "")")
+                        var line = "  undelete    chat from Recently Deleted \(s.recoverableChat)"
+                        if s.placeOrphans == true {
+                            let answered = s.answeredByReply + s.answeredByTapback + s.answeredLinked
+                            line += "   no chat or handle: placed by the reply's thread \(s.placedByReply)"
+                            line += ", by who answered \(answered) (reply \(s.answeredByReply), tapback \(s.answeredByTapback), linked \(s.answeredLinked))"
+                            line += ", in \"\(MacChatDBImporter.recipientUnknownTitle)\" \(s.placedRecipientUnknown), moved out of it \(s.movedFromUnknown)"
+                        }
+                        print(line)
                     }
                 case .lastfm(let f):
                     let s = try LastfmImporter.importPull(at: f, into: db)
